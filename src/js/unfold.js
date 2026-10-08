@@ -48,11 +48,7 @@ export class Patch {
   // Discrete exponential map: walks outward over the vertices (nearest
   // first), carrying a tangent frame along so every step is laid out in
   // the plane with its true length.
-  //
-  // level ({ up, angle }): instead of carrying the frame along, +u is kept
-  // horizontal at every vertex, so lines of text stay level and wrap around
-  // the model rather than bending with the surface.
-  constructor(model, seedTri, origin, uDir, accept = null, maxDist = Infinity, level = null) {
+  constructor(model, seedTri, origin, uDir, accept = null, maxDist = Infinity) {
     this.model = model;
     this.tris = [];
     this.triSet = new Set();
@@ -83,18 +79,6 @@ export class Patch {
       return [fx / l, fy / l, fz / l];
     };
 
-    const lc = level ? Math.cos(level.angle * Math.PI / 180) : 1, ls = level ? Math.sin(level.angle * Math.PI / 180) : 0;
-    const levelled = (f, nx, ny, nz) => {
-      if (!level) return f;
-      const up = level.up;
-      let hx = up.y * nz - up.z * ny, hy = up.z * nx - up.x * nz, hz = up.x * ny - up.y * nx;
-      const l = Math.hypot(hx, hy, hz);
-      // surface faces straight up or down: nothing is horizontal there
-      if (l < 0.15) return f;
-      hx /= l; hy /= l; hz /= l;
-      return [hx * lc + (ny * hz - nz * hy) * ls, hy * lc + (nz * hx - nx * hz) * ls, hz * lc + (nx * hy - ny * hx) * ls];
-    };
-
     const uvMap = this.uv;
     const frame = new Map(); // vertex -> u axis in its tangent plane
     const heap = new Heap();
@@ -102,7 +86,7 @@ export class Patch {
       const vi = idx[seedTri * 3 + k];
       const dx = pos[vi * 3] - origin.x, dy = pos[vi * 3 + 1] - origin.y, dz = pos[vi * 3 + 2] - origin.z;
       const uvk = [dx * u.x + dy * u.y + dz * u.z, dx * v.x + dy * v.y + dz * v.z];
-      const f = levelled(transport([u.x, u.y, u.z], n.x, n.y, n.z, vertN[vi * 3], vertN[vi * 3 + 1], vertN[vi * 3 + 2]), vertN[vi * 3], vertN[vi * 3 + 1], vertN[vi * 3 + 2]);
+      const f = transport([u.x, u.y, u.z], n.x, n.y, n.z, vertN[vi * 3], vertN[vi * 3 + 1], vertN[vi * 3 + 2]);
       heap.push(Math.hypot(uvk[0], uvk[1]), [vi, uvk, f]);
     }
     while (heap.size) {
@@ -129,8 +113,7 @@ export class Patch {
           const s = len / flat;
           const uvq = [uvp[0] + (ex * fp[0] + ey * fp[1] + ez * fp[2]) * s, uvp[1] + (ex * vx + ey * vy + ez * vz) * s];
           if (Math.hypot(uvq[0], uvq[1]) > maxDist) continue;
-          const qx = vertN[q * 3], qy = vertN[q * 3 + 1], qz = vertN[q * 3 + 2];
-          heap.push(dist + len, [q, uvq, levelled(transport(fp, nx, ny, nz, qx, qy, qz), qx, qy, qz)]);
+          heap.push(dist + len, [q, uvq, transport(fp, nx, ny, nz, vertN[q * 3], vertN[q * 3 + 1], vertN[q * 3 + 2])]);
         }
       }
     }

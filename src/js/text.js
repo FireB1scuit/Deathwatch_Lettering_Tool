@@ -406,12 +406,24 @@ export function buildTextSolid(placed, s, mapFor) {
         pos.push(tmp.x, tmp.y, tmp.z);
       }
     }
+    // never draw a letter that the surface would stretch or squash
+    const e = mesh.boundary, long = s.size * 0.12;
+    for (let k = 0; k < e.length; k += 2) {
+      const a = e[k], b = e[k + 1];
+      const flat = Math.hypot(mesh.pos2[a * 2] - mesh.pos2[b * 2], mesh.pos2[a * 2 + 1] - mesh.pos2[b * 2 + 1]);
+      if (flat < long) continue;
+      const pa = (base + a) * 3, pb = (base + b) * 3;
+      const r = Math.hypot(pos[pa] - pos[pb], pos[pa + 1] - pos[pb + 1], pos[pa + 2] - pos[pb + 2]) / flat;
+      if (r > 1.5 || r < 0.67) {
+        pos.length = base * 3;
+        return false;
+      }
+    }
     const t = mesh.tris;
     for (let k = 0; k < t.length; k += 3) {
       idx.push(base + t[k], base + t[k + 1], base + t[k + 2]);
       idx.push(base + n + t[k], base + n + t[k + 2], base + n + t[k + 1]);
     }
-    const e = mesh.boundary;
     for (let k = 0; k < e.length; k += 2) {
       const a = e[k], b = e[k + 1];
       idx.push(base + a, base + n + a, base + n + b, base + a, base + n + b, base + b);

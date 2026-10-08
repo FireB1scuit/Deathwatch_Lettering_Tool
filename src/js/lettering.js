@@ -1,6 +1,7 @@
 // Generates the 3D letters for painted regions and for single text lines.
 import * as THREE from 'three';
 import { Patch, surfaceU } from './unfold.js';
+import { sliceLines, slopeTable } from './contour.js';
 import { flowText, flowFree, buildTextSolid, glyph, plainChars } from './text.js';
 import { PRESETS } from './presets.js';
 
@@ -26,7 +27,6 @@ export function defaultTextSettings(diag, font) {
 }
 
 const resolved = (s) => ({ ...s, detail: s.detail > 0 ? s.detail : s.size * 0.3 });
-const levelOf = (s, up) => (s.level ? { up, angle: s.angle } : null);
 
 // Builds the flattened charts and text slots for every island of a region.
 function regionSlots(model, rid, s, up) {
@@ -46,7 +46,8 @@ function regionSlots(model, rid, s, up) {
       if (d < best) { best = d; seed = t; }
     }
     const n = model.normal(seed);
-    const patch = new Patch(model, seed, model.centroid(seed), surfaceU(n, up, s.angle), (t) => model.triRegion[t] === rid, Infinity, levelOf(s, up));
+    if (s.level) { levelSlots(model, rid, isl, s, tilted(up, n, s.angle), slots); continue; }
+    const patch = new Patch(model, seed, model.centroid(seed), surfaceU(n, up, s.angle), (t) => model.triRegion[t] === rid);
     const g = patch.buildGrid(s.size / 10);
     const pitch = s.size + s.lineSpace;
     const top = patch.vmax - s.mTop;
@@ -70,6 +71,40 @@ function regionSlots(model, rid, s, up) {
     }
   }
   return slots;
+}
+
+// "Up" turned by the rotation setting, so level lines can still be tilted.
+const tilted = (up, n, angleDeg) => (angleDeg ? up.clone().applyAxisAngle(n, angleDeg * Math.PI / 180) : up);
+
+// Horizontal + surround: one slot per stretch of level line that has room
+// for a line of letters above it.
+function levelSlots(model, rid, isl, s, up, slots) {
+  const table = slopeTable(model, isl, up);
+  const step = s.size / 4, near = (s.size * 0.4) ** 2;
+  let top = table.down(table.zmax, s.mTop);
+  for (let guard = 0; guard < 5000; guard++) {
+    const base = table.down(top, s.size);
+    if (table.down(base, s.mBottom) < table.zmin - 1e-9) break;
+    for (const line of sliceLines(model, isl, up, base)) {
+      const fits = (d) => [-s.mBottom, s.size / 2, s.size + s.mTop].every((v) => {
+        const q = line.flat(d, v);
+        const hit = model.closest(q);
+        return hit && model.triRegion[hit.tri] === rid && hit.point.distanceToSquared(q) < near;
+      });
+      const count = Math.max(1, Math.round(line.length / step));
+      let start = -1;
+      for (let j = 0; j <= count + 1; j++) {
+        const ok = j <= count && fits(line.length * j / count);
+        if (ok && start < 0) start = j;
+        if (!ok && start >= 0) {
+          const x0 = line.length * start / count + s.mSide, x1 = line.length * (j - 1) / count - s.mSide;
+          if (x1 - x0 >= s.size * 0.5) slots.push({ x0, x1, y: 0, patch: line });
+          start = -1;
+        }
+      }
+    }
+    top = table.down(base, s.lineSpace);
+  }
 }
 
 // -> { geo: { pos, idx }, info }
@@ -154,11 +189,35 @@ export function generateLine(model, line, up) {
   const flow = flowFree(line.chars, s);
   const reach = flow.width + (flow.rows + 1) * (s.size + s.lineSpace) + s.size * 2;
   const patch = new Patch(model, hit.tri, hit.point, surfaceU(n, up, s.angle),
-    (t) => model.faceN[t * 3] * n.x + model.faceN[t * 3 + 1] * n.y + model.faceN[t * 3 + 2] * n.z > -0.25, reach, levelOf(s, up));
-  patch.buildGrid(s.size / 10);
+    (t) => model.faceN[t * 3] * n.x + model.faceN[t * 3 + 1] * n.y + model.faceN[t * 3 + 2] * n.z > -0.25, reach);
+  let mapFor = () => patch;
+  const slope = up.clone().addScaledVector(n, -up.dot(n));
+  if (s.level && slope.lengthSq() > 0.02) {
+    // every row gets the level line through its own spot below the point
+    slope.normalize();
+    const lvlUp = tilted(up, n, s.angle), lvlSlope = tilted(slope, n, s.angle);
+    const tris = [];
+    for (let t = 0; t < model.T; t++) if (model.faceN[t * 3] * n.x + model.faceN[t * 3 + 1] * n.y + model.faceN[t * 3 + 2] * n.z > -0.25) tris.push(t);
+    const pitch = s.size + s.lineSpace;
+    const rows = new Map();
+    mapFor = (p) => rows.get(p.row);
+    for (const p of flow.placed) {
+      p.row = Math.round(-p.y / pitch);
+      p.y = 0;
+      if (rows.has(p.row)) continue;
+      const spot = model.closest(hit.point.clone().addScaledVector(lvlSlope, -p.row * pitch)).point;
+      let best = null;
+      for (const l of sliceLines(model, tris, lvlUp, spot.dot(lvlUp))) {
+        const near = l.nearest(spot);
+        if (!best || near.dist < best.dist) best = { line: l, ...near };
+      }
+      if (best) best.line.origin = best.at;
+      rows.set(p.row, best ? best.line : { map: () => false });
+    }
+  } else patch.buildGrid(s.size / 10);
   // anchor sits at mid cap height of the first line
   for (const p of flow.placed) p.y -= s.size / 2;
-  const geo = buildTextSolid(flow.placed, s, () => patch);
+  const geo = buildTextSolid(flow.placed, s, mapFor);
   const visible = flow.placed.filter((p) => p.ch !== ' ').length;
   return { geo, info: { placed: visible - geo.skipped, total: visible, lines: [], skipped: geo.skipped } };
 }
