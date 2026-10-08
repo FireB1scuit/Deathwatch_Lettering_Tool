@@ -388,6 +388,18 @@ export function flowFree(chars, s) {
 
 // ---------------------------------------------------------------- solids
 
+// Left, right, bottom and top most vertex of a flat glyph mesh.
+function extremes(pos2) {
+  const at = [0, 0, 0, 0];
+  for (let k = 0; k < pos2.length / 2; k++) {
+    if (pos2[k * 2] < pos2[at[0] * 2]) at[0] = k;
+    if (pos2[k * 2] > pos2[at[1] * 2]) at[1] = k;
+    if (pos2[k * 2 + 1] < pos2[at[2] * 2 + 1]) at[2] = k;
+    if (pos2[k * 2 + 1] > pos2[at[3] * 2 + 1]) at[3] = k;
+  }
+  return { at, diag: Math.hypot(pos2[at[1] * 2] - pos2[at[0] * 2], pos2[at[3] * 2 + 1] - pos2[at[2] * 2 + 1]) };
+}
+
 // Turns placed glyphs into one closed mesh per glyph (all in one buffer).
 // mapFor(placedGlyph) returns the Patch to map through.
 export function buildTextSolid(placed, s, mapFor) {
@@ -406,17 +418,20 @@ export function buildTextSolid(placed, s, mapFor) {
         pos.push(tmp.x, tmp.y, tmp.z);
       }
     }
-    // never draw a letter that the surface would stretch or squash
-    const e = mesh.boundary, long = s.size * 0.12;
-    for (let k = 0; k < e.length; k += 2) {
-      const a = e[k], b = e[k + 1];
-      const flat = Math.hypot(mesh.pos2[a * 2] - mesh.pos2[b * 2], mesh.pos2[a * 2 + 1] - mesh.pos2[b * 2 + 1]);
-      if (flat < long) continue;
-      const pa = (base + a) * 3, pb = (base + b) * 3;
-      const r = Math.hypot(pos[pa] - pos[pb], pos[pa + 1] - pos[pb + 1], pos[pa + 2] - pos[pb + 2]) / flat;
-      if (r > 1.5 || r < 0.67) {
-        pos.length = base * 3;
-        return false;
+    // never draw a letter that the surface would stretch or squash: its
+    // outermost points must stay as far apart as they are on paper
+    const ext = mesh.ext || (mesh.ext = extremes(mesh.pos2));
+    for (let i = 0; i < 4; i++) {
+      for (let j = i + 1; j < 4; j++) {
+        const a = ext.at[i], b = ext.at[j];
+        const flat = Math.hypot(mesh.pos2[a * 2] - mesh.pos2[b * 2], mesh.pos2[a * 2 + 1] - mesh.pos2[b * 2 + 1]);
+        if (flat < ext.diag * 0.3) continue;
+        const pa = (base + a) * 3, pb = (base + b) * 3;
+        const r = Math.hypot(pos[pa] - pos[pb], pos[pa + 1] - pos[pb + 1], pos[pa + 2] - pos[pb + 2]) / flat;
+        if (r > 1.4 || r < 0.7) {
+          pos.length = base * 3;
+          return false;
+        }
       }
     }
     const t = mesh.tris;
@@ -424,6 +439,7 @@ export function buildTextSolid(placed, s, mapFor) {
       idx.push(base + t[k], base + t[k + 1], base + t[k + 2]);
       idx.push(base + n + t[k], base + n + t[k + 2], base + n + t[k + 1]);
     }
+    const e = mesh.boundary;
     for (let k = 0; k < e.length; k += 2) {
       const a = e[k], b = e[k + 1];
       idx.push(base + a, base + n + a, base + n + b, base + a, base + n + b, base + b);

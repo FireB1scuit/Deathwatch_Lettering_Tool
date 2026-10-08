@@ -28,6 +28,19 @@ export function defaultTextSettings(diag, font) {
 
 const resolved = (s) => ({ ...s, detail: s.detail > 0 ? s.detail : s.size * 0.3 });
 
+// Whether the surface keeps a letter at (u, v) in shape: short steps along
+// the line (at the foot and the top of the letters) and up the letter must
+// come out about as long on the model as they are on paper. Lines of text
+// only go where this holds, so letters are never stretched or squashed.
+const stepA = new THREE.Vector3(), stepB = new THREE.Vector3();
+function keepsShape(patch, u, v, s) {
+  const h = s.size * 0.25;
+  const scale = (u0, v0, u1, v1) => (patch.map(u0, v0, 0, stepA) && patch.map(u1, v1, 0, stepB)
+    ? stepA.distanceTo(stepB) / Math.hypot(u1 - u0, v1 - v0) : 0);
+  const fine = (r) => r > 0.75 && r < 1.33;
+  return fine(scale(u - h, v, u + h, v)) && fine(scale(u - h, v + s.size, u + h, v + s.size)) && fine(scale(u, v, u, v + s.size));
+}
+
 // Builds the flattened charts and text slots for every island of a region.
 function regionSlots(model, rid, s, up) {
   const islands = model.islands(rid);
@@ -61,6 +74,7 @@ function regionSlots(model, rid, s, up) {
       for (let cx = 0; cx <= g.W; cx++) {
         let ok = cx < g.W;
         for (let cy = cy0; ok && cy <= cy1; cy++) if (g.cellTri[cy * g.W + cx] < 0) ok = false;
+        if (ok && !keepsShape(patch, g.u0 + (cx + 0.5) * g.cell, vb, s)) ok = false;
         if (ok && start < 0) start = cx;
         if (!ok && start >= 0) {
           const x0 = g.u0 + start * g.cell + s.mSide, x1 = g.u0 + cx * g.cell - s.mSide;
@@ -90,7 +104,7 @@ function levelSlots(model, rid, isl, s, up, slots) {
         const q = line.flat(d, v);
         const hit = model.closest(q);
         return hit && model.triRegion[hit.tri] === rid && hit.point.distanceToSquared(q) < near;
-      });
+      }) && keepsShape(line, d, 0, s);
       const count = Math.max(1, Math.round(line.length / step));
       let start = -1;
       for (let j = 0; j <= count + 1; j++) {
@@ -121,7 +135,7 @@ export function generateRegion(model, region, up) {
     info: {
       slots: slots.length,
       capacity: Math.floor(room / unit),
-      placed: flow.placed.filter((p) => p.ch !== ' ').length,
+      placed: flow.placed.filter((p) => p.ch !== ' ').length - geo.skipped,
       total: visible,
       lines: flow.lines,
       skipped: geo.skipped,
