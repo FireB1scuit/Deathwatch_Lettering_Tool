@@ -12,7 +12,11 @@ the user must be able to draw a region on the inputted 3d model
 * starting point
     -- tell user to drop in their own stl or 3mf 
     -- or to make use of a test model, (a simple model that is already in the page)
-    -- at any point if the user drops a new model into the app while active the page will now delete all progress made and make use of the new model (after the user agrees to it via a "saveguard" popup question to either start on a new model or keep using the current one)
+    -- at any point if the user drops a new model into the app while active the page will now delete all progress made and make use of the new model (after the user agrees to it via a "saveguard" popup question to either start on a new model or keep using the current one) the same goes for saved project scenes to continiue working on (.3mf files)
+
+* top right export button
+    --must include a smaller export button below it to store the current project scene. (this must be a .3mf project file that can be imported into bambu studio as an assembly)
+
 
 * main app:
     
@@ -68,20 +72,34 @@ the user must be able to draw a region on the inputted 3d model
     -- a way to set how far the letters extend out
     -- a way to set how far the letters extend into the geometry
     -- a way to set how far the clearance spacing from the edge of the region must be for the sides, top and buttom of letters to the edge of the region.
+    -- window in order to see all text that belongs to a region displayed to allow easier access. (inkeeping with the region constraints),(this extra popup would take over the right bar until the user presses the back button, hits esc. or goes into a different mode via any means)
+    -- option to have text be normal, italic, bold, stripped though. (like in word this would change only the selected text)
 
-* top right export button
+
 
 # reference examples
 - lettering options from bambu studio, a few fonts and letter size settings
 (this would also include distance from edge of region (sides, top , bottom) and spacing between lines)
 
+- for a reference on the deathwatch litany see ims\litany_xenomortis.txt
+- default font at ROCKWELL
+
 # visual
 search on the internet and take note of the colors for 'warhammer 40k deathwatch', do not copy any images but you can make use of their colors
 put placeholders where you think its needed. like for the main logo, i will take care of those later.
 
+-- no need for horizontal orientation of the model since the user can move around in the 3d scene as they would in any 3d software like bambu studio
+
 -- object (including all symbols and letterings) must be displayed in light-gray
 -- black/darkgray gradient background (so that its not too dull)
 use gray/silver gradient with black text for the left and right bars.
+
+left and right bar must be able to be resized by user in order be any shape they want
+
+any sizes or values must boxes where the user can type something in, no slider.
+(this also means rotation wheels(as well as input boxes) which arent sliders but full on wheels exactly like in bambu studio )(this also means movement arrows(as well as input boxes) which are interactible arrows not sliders)
+
+also keep in mind that the MAIN model will always remain in the center of the scene at 0.0 since we are only dealing with 1 model so there is no reason for it to move around
 
 * top bar
 a small top bar static above every other that displays the website name in the middle.
@@ -92,7 +110,8 @@ a small top bar static above every other that displays the website name in the m
 -- a button to toggle the model display from gray to reflective silver (as the deathwatch have it would)
 
 # architecture
-single page app, so that other then the initial download, all processing will happen on the client side
+single page app, so that other then the initial download, all processing will happen on the client side.
+For running during for testing purposes you can make use of a docker container so i can easilly turn it on when i want to.
 
 # deployment
 Single page app deployed via github pages on the main branch.
