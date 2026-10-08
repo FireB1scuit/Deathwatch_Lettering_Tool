@@ -9,7 +9,7 @@ import { defaultTextSettings, generateRegion, generateLine, autoFillRegion } fro
 import { BUILTIN_SYMBOLS, builtinBase, baseFromSoup, baseFromSvg, surfaceQuaternion, rebuildSymbol } from './symbols.js';
 import { parseSTL, read3MF, write3MF, writeSTL, download, bytes, u8 } from './io.js';
 import { PRESETS } from './presets.js';
-import { shoulderPad, flatPlate } from './testmodels.js';
+import { flatPlate } from './testmodels.js';
 import { el, section, row, note, button, num, xyz, check, select as selectBox, toolbar, round, pickFile } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -1249,7 +1249,17 @@ window.addEventListener('drop', async (e) => {
 
 $('btn-browse').addEventListener('click', async () => { const f = await pickFile('.stl,.3mf'); if (f) openFile(f); });
 for (const b of document.querySelectorAll('[data-test]')) {
-  b.addEventListener('click', () => (b.dataset.test === 'pad' ? loadSoup(shoulderPad(), 'shoulder_pad') : loadSoup(flatPlate(), 'flat_plate')));
+  b.addEventListener('click', async () => {
+    if (b.dataset.test !== 'pad') { loadSoup(flatPlate(), 'flat_plate'); return; }
+    try {
+      const res = await fetch('assets/Primaris%20default%20shoulder.stl');
+      if (!res.ok) throw new Error('The shoulder pad model could not be loaded.');
+      await loadSoup(parseSTL(await res.arrayBuffer()), 'shoulder_pad');
+    } catch (err) {
+      console.error(err);
+      toast(err.message);
+    }
+  });
 }
 for (const b of $('modebar').children) b.addEventListener('click', () => setMode(b.dataset.mode));
 
