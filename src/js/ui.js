@@ -56,9 +56,9 @@ export function xyz(label, values, onchange, opt = {}) {
   return el('div', { class: 'row xyz' }, el('span', { class: 'lbl' }, label), el('span', { class: 'ctl' }, ...boxes, opt.unit && el('span', { class: 'unit' }, opt.unit)));
 }
 
-export function check(label, value, onchange) {
+export function check(label, value, onchange, title = '') {
   const input = el('input', { type: 'checkbox', checked: !!value, onchange: () => onchange(input.checked) });
-  return el('label', { class: 'row check' }, input, el('span', {}, label));
+  return el('label', { class: 'row check', title }, input, el('span', {}, label));
 }
 
 export function select(label, options, value, onchange) {

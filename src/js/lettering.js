@@ -20,11 +20,13 @@ export function defaultTextSettings(diag, font) {
     angle: 0,
     align: 'justify',
     breakWords: false,
+    level: false, // keep the lines horizontal and wrap them around the model
     detail: 0, // 0 = automatic
   };
 }
 
 const resolved = (s) => ({ ...s, detail: s.detail > 0 ? s.detail : s.size * 0.3 });
+const levelOf = (s, up) => (s.level ? { up, angle: s.angle } : null);
 
 // Builds the flattened charts and text slots for every island of a region.
 function regionSlots(model, rid, s, up) {
@@ -44,7 +46,7 @@ function regionSlots(model, rid, s, up) {
       if (d < best) { best = d; seed = t; }
     }
     const n = model.normal(seed);
-    const patch = new Patch(model, seed, model.centroid(seed), surfaceU(n, up, s.angle), (t) => model.triRegion[t] === rid);
+    const patch = new Patch(model, seed, model.centroid(seed), surfaceU(n, up, s.angle), (t) => model.triRegion[t] === rid, Infinity, levelOf(s, up));
     const g = patch.buildGrid(s.size / 10);
     const pitch = s.size + s.lineSpace;
     const top = patch.vmax - s.mTop;
@@ -152,7 +154,7 @@ export function generateLine(model, line, up) {
   const flow = flowFree(line.chars, s);
   const reach = flow.width + (flow.rows + 1) * (s.size + s.lineSpace) + s.size * 2;
   const patch = new Patch(model, hit.tri, hit.point, surfaceU(n, up, s.angle),
-    (t) => model.faceN[t * 3] * n.x + model.faceN[t * 3 + 1] * n.y + model.faceN[t * 3 + 2] * n.z > -0.25, reach);
+    (t) => model.faceN[t * 3] * n.x + model.faceN[t * 3 + 1] * n.y + model.faceN[t * 3 + 2] * n.z > -0.25, reach, levelOf(s, up));
   patch.buildGrid(s.size / 10);
   // anchor sits at mid cap height of the first line
   for (const p of flow.placed) p.y -= s.size / 2;
