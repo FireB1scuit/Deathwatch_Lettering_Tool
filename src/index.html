@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Deathwatch Lettering Tool</title>
+  <meta name="description" content="Paint a region on any miniature and fill it with raised Deathwatch litany lettering and symbols, ready to print.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect width=%2716%27 height=%2716%27 rx=%273%27 fill=%27%230b0c0e%27/%3E%3Cpath d=%27M3 4h10v2H9v7H7V6H3z%27 fill=%27%23b9bec5%27/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three/build/three.module.js",
+      "three/addons/": "./vendor/three/addons/",
+      "three-mesh-bvh": "./vendor/three-mesh-bvh/index.module.js",
+      "opentype.js": "./vendor/opentype/opentype.module.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <header id="topbar">
+    <span class="logo-ph" title="Logo placeholder">LOGO</span>
+    <h1>Deathwatch Lettering Tool</h1>
+  </header>
+
+  <main id="app">
+    <canvas id="gl"></canvas>
+    <svg id="lasso"><polyline points=""/></svg>
+
+    <nav id="modebar">
+      <button type="button" data-mode="lettering" title="Paint regions and place text lines">Lettering</button>
+      <button type="button" data-mode="symbol" title="Add and warp symbols">Symbols</button>
+      <button type="button" data-mode="object" title="Orient the main model">Main object</button>
+    </nav>
+
+    <div id="topright">
+      <div id="visbar">
+        <button type="button" id="vis-wire" title="Wireframe on / off">Wire</button>
+        <button type="button" id="vis-shadow" class="on" title="Shadows on / off">Shadow</button>
+        <button type="button" id="vis-silver" title="Gray / reflective silver">Silver</button>
+      </div>
+      <div id="exportbox">
+        <button type="button" id="btn-export" title="Export the finished model">Export</button>
+        <div id="export-menu" hidden>
+          <button type="button" data-fmt="3mf">3MF &ndash; assembly of parts</button>
+          <button type="button" data-fmt="stl">STL &ndash; single file</button>
+        </div>
+        <button type="button" id="btn-save" title="Save the scene as a .3mf project you can reopen here or import into Bambu Studio">Save project (.3mf)</button>
+      </div>
+    </div>
+
+    <aside id="left" class="panel">
+      <div class="panel-head">Scene</div>
+      <div class="panel-body" id="scene-list"></div>
+      <div class="grip grip-x" data-grip="x"></div>
+      <div class="grip grip-y" data-grip="y"></div>
+      <div class="grip grip-xy" data-grip="xy"></div>
+    </aside>
+
+    <aside id="right" class="panel">
+      <div class="panel-head" id="props-title">Options</div>
+      <div class="panel-body" id="props"></div>
+      <div class="grip grip-x" data-grip="x"></div>
+      <div class="grip grip-y" data-grip="y"></div>
+      <div class="grip grip-xy" data-grip="xy"></div>
+    </aside>
+
+    <div id="hint"></div>
+  </main>
+
+  <div id="start" class="overlay">
+    <div class="card">
+      <div class="logo-ph big" title="Logo placeholder">LOGO</div>
+      <h2>Deathwatch Lettering Tool</h2>
+      <p class="tagline">Suffer not the alien to live &mdash; and suffer no bare shoulder pad either. Paint a region on any model and fill it with raised litany script, or stamp symbols that follow the armour's curve.</p>
+      <div id="dropzone">
+        <strong>Drop an STL or 3MF here</strong>
+        <span>a model to work on, or a project saved with this tool</span>
+        <button type="button" id="btn-browse" class="btn primary">Choose a file&hellip;</button>
+      </div>
+      <p class="or">or start with a test model</p>
+      <div class="start-row">
+        <button type="button" class="btn" data-test="pad">Shoulder pad</button>
+        <button type="button" class="btn" data-test="plate">Flat plate</button>
+      </div>
+      <p class="fine">Everything runs in your browser. Your models never leave this computer.</p>
+    </div>
+  </div>
+
+  <div id="modal" class="overlay" hidden>
+    <div class="card small">
+      <h2 id="modal-title"></h2>
+      <p id="modal-text"></p>
+      <div class="start-row" id="modal-buttons"></div>
+    </div>
+  </div>
+
+  <div id="busy" class="overlay" hidden><div class="card small"><div class="spinner"></div><p id="busy-text">Working&hellip;</p></div></div>
+  <div id="dropveil" hidden>Drop to load</div>
+  <div id="toast" hidden></div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

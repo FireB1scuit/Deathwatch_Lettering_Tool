@@ -1,0 +1,10 @@
+# Local test server:  docker compose up -d   ->  http://localhost:8080
+# src/ is mounted live, so edits (and other branches) show up on refresh.
+services:
+  web:
+    build: .
+    ports:
+      - "8080:80"
+    volumes:
+      - ./src:/usr/share/nginx/html:ro
+    restart: unless-stopped

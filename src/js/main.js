@@ -1,0 +1,1285 @@
+// Deathwatch Lettering Tool - application wiring.
+import * as THREE from 'three';
+import { ConvexHull } from 'three/addons/math/ConvexHull.js';
+import { Viewport } from './viewport.js';
+import { MainModel } from './model.js';
+import { weldSoup, subdivide } from './meshprep.js';
+import { families, loadBuiltinFonts, addCustomFont, DEFAULT_FONT, plainChars, charsToString, charsToHtml, htmlToChars, packChars, unpackChars } from './text.js';
+import { defaultTextSettings, generateRegion, generateLine, autoFillRegion } from './lettering.js';
+import { BUILTIN_SYMBOLS, builtinBase, baseFromSoup, baseFromSvg, surfaceQuaternion, rebuildSymbol } from './symbols.js';
+import { parseSTL, read3MF, write3MF, writeSTL, download, bytes, u8 } from './io.js';
+import { PRESETS } from './presets.js';
+import { shoulderPad, flatPlate } from './testmodels.js';
+import { el, section, row, note, button, num, xyz, check, select as selectBox, toolbar, round, pickFile } from './ui.js';
+
+const $ = (id) => document.getElementById(id);
+const canvas = $('gl');
+const app = $('app');
+const vp = new Viewport(canvas);
+
+const SEL_COLOUR = [226, 78, 62], OTHER_COLOUR = [118, 160, 180];
+const MAX_TRIS = 700000;
+
+const S = {
+  model: null,
+  source: null, // welded mesh before paint subdivision
+  name: 'model',
+  detail: 0,
+  mode: 'lettering',
+  sel: null,
+  objects: [],
+  nextId: 1,
+  tool: null, // lettering: brush | bucket | lasso | point
+  brush: { shape: 'round', size: 2, erase: false },
+  bucket: { edge: 20, total: 60 },
+  symTool: 'translate',
+  placing: null, // { shape, base } waiting for a click on the model
+  uniform: true,
+  objTool: 'rotate', // rotate | lay
+  facet: false,
+  editor: false,
+  preset: PRESETS[0].id,
+  autoBold: true,
+  autoUpdate: true,
+};
+window.__dw = { S, vp }; // handy for debugging from the console
+
+const selected = () => S.objects.find((o) => o.id === S.sel) || null;
+const isLettering = (o) => o && (o.type === 'region' || o.type === 'line');
+
+// ------------------------------------------------------------ feedback
+
+let toastTimer = 0;
+function toast(msg, ms = 4500) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+
+async function busy(msg, fn) {
+  $('busy-text').textContent = msg;
+  $('busy').hidden = false;
+  await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+  try {
+    return await fn();
+  } catch (err) {
+    console.error(err);
+    toast(err.message || String(err), 7000);
+    return undefined;
+  } finally {
+    $('busy').hidden = true;
+  }
+}
+
+function modal(title, text, buttons) {
+  return new Promise((resolve) => {
+    $('modal-title').textContent = title;
+    $('modal-text').textContent = text;
+    $('modal-buttons').replaceChildren(...buttons.map((b) => button(b.label, () => { $('modal').hidden = true; resolve(b.value); }, b.primary ? 'primary' : '')));
+    $('modal').hidden = false;
+  });
+}
+
+// ------------------------------------------------------------ model
+
+function buildModel(pos, idx) {
+  if (S.model) { vp.root.remove(S.model.mesh); S.model.dispose(); }
+  S.model = new MainModel(pos, idx, vp.materials.main);
+  vp.root.add(S.model.mesh);
+}
+
+function clearObjects() {
+  for (const o of S.objects) disposeObject(o);
+  S.objects = [];
+  S.sel = null;
+  S.nextId = 1;
+  S.tool = null;
+  S.placing = null;
+  S.editor = false;
+}
+
+function disposeObject(o) {
+  if (o.mesh) { vp.root.remove(o.mesh); o.mesh.geometry.dispose(); o.mesh = null; }
+  if (o.marker) { vp.root.remove(o.marker); o.marker = null; }
+}
+
+function applyDefaults() {
+  const d = S.model.diag;
+  S.brush.size = round(d * 0.07, 2);
+}
+
+async function loadSoup(soup, name) {
+  await busy('Preparing model…', () => {
+    const w = weldSoup(soup);
+    if (!w.idx.length) throw new Error('The file contains no usable triangles.');
+    // local origin = centre of the bounding box
+    const box = new THREE.Box3().setFromArray(w.pos);
+    const c = box.getCenter(new THREE.Vector3());
+    for (let i = 0; i < w.pos.length; i += 3) { w.pos[i] -= c.x; w.pos[i + 1] -= c.y; w.pos[i + 2] -= c.z; }
+    const diag = box.getSize(new THREE.Vector3()).length();
+    S.source = w;
+    S.detail = round(diag / 120, 3);
+    const fine = subdivide(w.pos, w.idx, S.detail, MAX_TRIS);
+    clearObjects();
+    hideHull();
+    buildModel(fine.pos, fine.idx);
+    S.name = name.replace(/\.[^.]+$/, '') || 'model';
+    vp.root.quaternion.identity();
+    vp.recenter(S.model);
+    vp.frame(S.model.diag);
+    applyDefaults();
+    S.mode = 'lettering';
+    $('start').hidden = true;
+    refreshAll();
+  });
+}
+
+function remesh(detail) {
+  return busy('Re-meshing…', () => {
+    const fine = subdivide(S.source.pos, S.source.idx, detail, MAX_TRIS);
+    S.detail = detail;
+    for (const o of S.objects) {
+      if (o.type !== 'region') continue;
+      if (o.mesh) { vp.root.remove(o.mesh); o.mesh.geometry.dispose(); o.mesh = null; }
+      o.geo = null; o.generated = false; o.stale = false; o.info = null;
+    }
+    hideHull();
+    buildModel(fine.pos, fine.idx);
+    for (const o of S.objects) if (o.type === 'symbol') rebuildSymbol(o, S.model);
+    refreshAll();
+  });
+}
+
+// ------------------------------------------------------------ objects
+
+function nextRid() {
+  const used = new Set(S.objects.filter((o) => o.type === 'region').map((o) => o.rid));
+  let r = 1;
+  while (used.has(r)) r++;
+  return r;
+}
+
+function addRegion() {
+  const n = S.objects.filter((o) => o.type === 'region').length + 1;
+  const o = {
+    id: S.nextId++, type: 'region', name: 'Region ' + n, rid: nextRid(), chars: [],
+    settings: defaultTextSettings(S.model.diag, DEFAULT_FONT), mesh: null, geo: null, info: null, stale: false, generated: false,
+  };
+  S.objects.push(o);
+  S.tool = 'brush';
+  select(o);
+  return o;
+}
+
+function addLine() {
+  const n = S.objects.filter((o) => o.type === 'line').length + 1;
+  const o = {
+    id: S.nextId++, type: 'line', name: 'Text line ' + n, point: null, chars: plainChars('XENOS', { b: true }),
+    settings: { ...defaultTextSettings(S.model.diag, DEFAULT_FONT), align: 'center' }, mesh: null, geo: null, marker: null, info: null, stale: false, generated: false,
+  };
+  S.objects.push(o);
+  S.tool = 'point';
+  select(o);
+  return o;
+}
+
+function symbolExtents(base) {
+  const b = new THREE.Box3().setFromArray(base.pos);
+  const s = b.getSize(new THREE.Vector3());
+  return [s.x || 1, s.y || 1, s.z || 1];
+}
+
+function addSymbol(def, position, quaternion, scale = null) {
+  const n = S.objects.filter((o) => o.type === 'symbol').length + 1;
+  const mesh = new THREE.Mesh(new THREE.BufferGeometry(), vp.materials.addon);
+  mesh.castShadow = true;
+  mesh.position.copy(position);
+  mesh.quaternion.copy(quaternion);
+  const k = S.model.diag * 0.14;
+  mesh.scale.copy(scale || new THREE.Vector3(k, k, k));
+  const o = {
+    id: S.nextId++, type: 'symbol', name: def.name || `${def.shape[0].toUpperCase()}${def.shape.slice(1)} ${n}`, shape: def.shape, base: def.base,
+    ext: symbolExtents(def.base), embed: round(S.model.diag * 0.006, 2), bendX: 0, bendY: 0, warped: false, mesh,
+  };
+  Object.assign(o, def.params || {});
+  vp.root.add(mesh);
+  rebuildSymbol(o, S.model);
+  S.objects.push(o);
+  return o;
+}
+
+function duplicateSymbol(o) {
+  const side = new THREE.Vector3(o.mesh.scale.x * o.ext[0] * 1.15, 0, 0).applyQuaternion(o.mesh.quaternion);
+  const copy = addSymbol({ shape: o.shape, base: o.base, name: o.name + ' copy', params: { embed: o.embed, bendX: o.bendX, bendY: o.bendY, warped: o.warped } },
+    o.mesh.position.clone().add(side), o.mesh.quaternion, o.mesh.scale);
+  rebuildSymbol(copy, S.model);
+  select(copy);
+}
+
+function removeObject(o) {
+  if (o.type === 'region') {
+    const tris = [];
+    for (let t = 0; t < S.model.T; t++) if (S.model.triRegion[t] === o.rid) tris.push(t);
+    S.model.assign(tris, 0);
+  }
+  disposeObject(o);
+  S.objects = S.objects.filter((x) => x !== o);
+  if (S.sel === o.id) { S.sel = null; S.tool = null; S.editor = false; }
+  refreshAll();
+}
+
+function setObjectGeo(o, geo) {
+  if (o.mesh) { vp.root.remove(o.mesh); o.mesh.geometry.dispose(); o.mesh = null; }
+  o.geo = null;
+  if (!geo || !geo.idx.length) return;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(geo.pos, 3));
+  g.setIndex(new THREE.BufferAttribute(geo.idx, 1));
+  g.computeBoundingSphere();
+  o.mesh = new THREE.Mesh(g, vp.materials.addon);
+  o.mesh.castShadow = true;
+  o.geo = geo;
+  vp.root.add(o.mesh);
+}
+
+function updateMarker(o) {
+  if (!o.point) return;
+  if (!o.marker) {
+    o.marker = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: 0xc9a13b, depthTest: false, transparent: true, opacity: 0.9 }));
+    o.marker.renderOrder = 5;
+    vp.root.add(o.marker);
+  }
+  o.marker.position.fromArray(o.point);
+  o.marker.scale.setScalar(S.model.diag * 0.007);
+}
+
+// ------------------------------------------------------------ generation
+
+function generate(o) {
+  if (o.type === 'region' && !o.chars.length) {
+    o.chars = autoFillRegion(S.model, o, S.preset, { b: S.autoBold }, vp.upLocal());
+  }
+  const res = o.type === 'region' ? generateRegion(S.model, o, vp.upLocal()) : generateLine(S.model, o, vp.upLocal());
+  setObjectGeo(o, res.geo);
+  o.info = res.info;
+  o.stale = false;
+  o.generated = true;
+  refreshMaterials();
+  vp.dirty();
+}
+
+function safeGenerate(o) {
+  try { generate(o); } catch (err) { console.error(err); toast('Could not generate: ' + (err.message || err)); }
+}
+
+const regenTimers = new Map();
+function changed(o) {
+  // a setting or the text changed
+  if (!isLettering(o)) return;
+  if (o.generated && S.autoUpdate) {
+    clearTimeout(regenTimers.get(o.id));
+    regenTimers.set(o.id, setTimeout(() => {
+      if (!S.objects.includes(o)) return;
+      safeGenerate(o);
+      updateInfo(o);
+      refreshList();
+    }, 180));
+  } else if (o.generated) {
+    o.stale = true;
+    updateInfo(o);
+    refreshList();
+  }
+}
+
+function generateAll() {
+  return busy('Generating letters…', () => {
+    for (const o of S.objects) {
+      if (o.type === 'region' && !S.model.countRegion(o.rid)) continue;
+      if (isLettering(o)) generate(o);
+    }
+    refreshAll();
+  });
+}
+
+function infoText(o) {
+  if (o.type === 'region' && !S.model.countRegion(o.rid)) return 'Nothing painted yet. Pick a tool above and draw on the model.';
+  if (!o.generated || !o.info) return o.type === 'line' && !o.point ? 'Click on the model to place the point.' : 'Not generated yet.';
+  const i = o.info;
+  let t = `${i.placed} of ${i.total} characters placed`;
+  if (o.type === 'region') t += ` · ${i.lines.length} lines · room for about ${i.capacity}`;
+  if (i.total > i.placed) t += ` · ${i.total - i.placed} did not fit`;
+  if (o.stale) t += ' · out of date, press Generate';
+  return t;
+}
+
+function updateInfo(o) {
+  const node = $('gen-info');
+  if (node && o.id === S.sel) {
+    node.textContent = infoText(o);
+    node.classList.toggle('warn', !!(o.stale || (o.info && o.info.total > o.info.placed)));
+  }
+  const fit = $('editor-fit');
+  if (fit && o.id === S.sel) renderEditorFit(fit, o);
+}
+
+// ------------------------------------------------------------ selection / modes
+
+function select(o) {
+  S.sel = o ? o.id : null;
+  S.editor = false;
+  if (o) S.mode = o.type === 'symbol' ? 'symbol' : 'lettering';
+  if (!o || o.type === 'symbol') S.tool = null;
+  else if (o.type === 'line') S.tool = o.point ? null : 'point';
+  else if (S.tool === 'point') S.tool = null;
+  S.placing = null;
+  refreshAll();
+}
+
+function setMode(mode) {
+  if (!S.model) return;
+  S.mode = mode;
+  const o = selected();
+  if (o && ((mode === 'symbol') !== (o.type === 'symbol') || mode === 'object')) S.sel = null;
+  S.tool = null;
+  S.placing = null;
+  S.editor = false;
+  if (mode !== 'object') { S.objTool = 'rotate'; }
+  refreshAll();
+}
+
+function refreshAll() {
+  if (!S.model) return;
+  if (!(S.mode === 'object' && S.objTool === 'lay' && !S.facet)) hideHull();
+  else showHull();
+  refreshColours();
+  refreshMaterials();
+  refreshGizmo();
+  refreshList();
+  refreshProps();
+  refreshHint();
+  for (const b of $('modebar').children) b.classList.toggle('on', b.dataset.mode === S.mode);
+  brushCursor.visible = false;
+  vp.dirty();
+}
+
+function colourOf(rid) {
+  if (S.mode !== 'lettering') return null;
+  const o = selected();
+  return o && o.rid === rid ? SEL_COLOUR : OTHER_COLOUR;
+}
+
+function refreshColours(tris = null) {
+  S.model.recolor(colourOf, tris);
+  vp.dirty();
+}
+
+function refreshMaterials() {
+  for (const o of S.objects) {
+    if (o.marker) o.marker.visible = S.mode === 'lettering';
+    if (!o.mesh) continue;
+    const sel = o.id === S.sel;
+    o.mesh.material = sel ? vp.materials.selected : (o.type === 'symbol' && S.mode === 'symbol' ? vp.materials.hint : vp.materials.addon);
+  }
+}
+
+function refreshGizmo() {
+  const g = vp.gizmo;
+  const o = selected();
+  if (S.mode === 'symbol' && o && o.type === 'symbol' && !S.placing) {
+    g.attach(o.mesh);
+    g.setMode(S.symTool);
+    g.setSpace('local');
+  } else if (S.mode === 'object' && S.objTool === 'rotate') {
+    g.attach(vp.root);
+    g.setMode('rotate');
+    g.setSpace('world');
+  } else g.detach();
+  vp.dirty();
+}
+
+vp.gizmo.addEventListener('dragging-changed', (e) => {
+  if (e.value) return;
+  const o = selected();
+  if (vp.gizmo.object === vp.root) {
+    vp.recenter(S.model);
+  } else if (o && o.type === 'symbol') {
+    if (S.symTool === 'scale' && S.uniform) {
+      // keep proportions: follow whichever axis moved the most
+      const s = o.mesh.scale, p = o._scale0 || s;
+      const r = [s.x / p.x, s.y / p.y, s.z / p.z].sort((a, b) => Math.abs(Math.log(b)) - Math.abs(Math.log(a)))[0];
+      s.set(p.x * r, p.y * r, p.z * r);
+    }
+    rebuildSymbol(o, S.model);
+  }
+  refreshProps();
+  vp.dirty();
+});
+vp.gizmo.addEventListener('mouseDown', () => {
+  const o = selected();
+  if (o && o.type === 'symbol') o._scale0 = o.mesh.scale.clone();
+});
+
+function refreshHint() {
+  const o = selected();
+  let t = '';
+  if (S.mode === 'lettering') {
+    if (o && o.type === 'region') {
+      t = S.tool === 'brush' ? 'Drag on the model to paint the region. Shift = erase. Alt-drag or drag empty space to orbit.'
+        : S.tool === 'bucket' ? 'Click a face to flood-fill connected flat faces. Shift = erase.'
+          : S.tool === 'lasso' ? 'Drag a loop around the area to fill. Shift = erase. Alt-drag to orbit.'
+            : 'Pick a paint tool, or press Generate to fill the region with letters.';
+    } else if (o && o.type === 'line') t = S.tool === 'point' ? 'Click on the model to set where the text line goes.' : 'Edit the text and its settings on the right.';
+    else t = 'Add a region or a text line, or click an existing one. Esc steps back.';
+  } else if (S.mode === 'symbol') {
+    t = S.placing ? 'Click on the model to place the symbol.' : o ? 'Drag the arrows, wheels or handles, or type exact values. Esc deselects.' : 'Choose a symbol to add, or click a highlighted symbol to select it.';
+  } else t = S.objTool === 'lay' ? 'Click a face to lay it on the ground.' : 'Drag a wheel to rotate the model, or type exact angles.';
+  $('hint').textContent = t;
+}
+
+// ------------------------------------------------------------ left list
+
+function refreshList() {
+  const list = $('scene-list');
+  const item = (o) => el('div', {
+    class: 'item' + (o.id === S.sel ? ' on' : ''),
+    onclick: () => select(o),
+    ondblclick: () => { const n = prompt('Name', o.name); if (n) { o.name = n; refreshAll(); } },
+    title: 'Click to select, double-click to rename',
+  },
+  el('span', { class: 'ico' }, o.type === 'region' ? '▦' : o.type === 'line' ? 'T' : '◆'),
+  el('span', { class: 'name' }, o.name),
+  o.stale && el('span', { class: 'stale', title: 'Out of date' }, '●'),
+  el('button', { class: 'x', title: 'Delete', onclick: (e) => { e.stopPropagation(); removeObject(o); } }, '×'));
+  const head = (title, ...btns) => el('div', { class: 'group' }, el('span', {}, title), ...btns);
+  const letters = S.objects.filter(isLettering), symbols = S.objects.filter((o) => o.type === 'symbol');
+  list.replaceChildren(...[
+    el('div', { class: 'item main' + (S.mode === 'object' ? ' on' : ''), onclick: () => setMode('object') },
+      el('span', { class: 'ico' }, '⬢'), el('span', { class: 'name' }, S.name)),
+    head('Lettering',
+      el('button', { class: 'mini', title: 'New region', onclick: () => addRegion() }, '+ region'),
+      el('button', { class: 'mini', title: 'New text line', onclick: () => addLine() }, '+ line')),
+    ...letters.map(item),
+    !letters.length && el('div', { class: 'empty' }, 'No lettering yet'),
+    head('Symbols', el('button', { class: 'mini', title: 'Add a symbol', onclick: () => setMode('symbol') }, '+ symbol')),
+    ...symbols.map(item),
+    !symbols.length && el('div', { class: 'empty' }, 'No symbols yet'),
+  ].filter(Boolean));
+}
+
+// ------------------------------------------------------------ right panel
+
+function refreshProps() {
+  const o = selected();
+  let title = 'Options', body;
+  if (S.editor && isLettering(o)) { title = 'Text of ' + o.name; body = editorPanel(o); }
+  else if (S.mode === 'lettering') {
+    if (o && o.type === 'region') { title = o.name; body = regionPanel(o); }
+    else if (o && o.type === 'line') { title = o.name; body = linePanel(o); }
+    else { title = 'Lettering'; body = letteringHome(); }
+  } else if (S.mode === 'symbol') {
+    if (o && o.type === 'symbol') { title = o.name; body = symbolPanel(o); }
+    else { title = 'Symbols'; body = symbolHome(); }
+  } else { title = 'Main object'; body = objectPanel(); }
+  $('props-title').textContent = title;
+  $('props').replaceChildren(...body.flat().filter(Boolean));
+}
+
+function letteringHome() {
+  return [
+    section('Add lettering',
+      button('+ New region', () => addRegion(), 'wide primary'),
+      note('A region is an area you paint on the model. It is filled with lines of letters.'),
+      button('+ New text line', () => addLine(), 'wide'),
+      note('A text line is a single point on the model with one line of text.')),
+    section('All lettering', button('Generate all', () => generateAll(), 'wide'),
+      check('Update letters while editing', S.autoUpdate, (v) => { S.autoUpdate = v; })),
+  ];
+}
+
+function fontRows(o) {
+  const s = o.settings;
+  return [
+    selectBox('Font', Array.from(families.keys()), s.font, (v) => { s.font = v; changed(o); }),
+    el('div', { class: 'btnrow' },
+      button('Upload font…', async () => {
+        const files = await pickFile('.ttf,.otf,.woff', true);
+        let fam = null;
+        for (const f of files) {
+          try { fam = addCustomFont(await f.arrayBuffer()); } catch (err) { toast(`${f.name}: not a readable font`); }
+        }
+        if (fam) { s.font = fam.name; changed(o); refreshProps(); }
+      }, '', 'Load a .ttf, .otf or .woff. Bold and italic files of the same family are grouped.'),
+      button('Rockwell from this PC', () => loadLocalRockwell(o), '', 'Uses the Rockwell font installed on this computer (Chrome / Edge)')),
+  ];
+}
+
+async function loadLocalRockwell(o) {
+  if (!('queryLocalFonts' in window)) {
+    toast('This browser cannot read installed fonts. Use "Upload font" and pick ROCK.TTF from C:\\Windows\\Fonts.', 8000);
+    return;
+  }
+  try {
+    const found = (await window.queryLocalFonts()).filter((f) => f.family === 'Rockwell');
+    if (!found.length) { toast('Rockwell is not installed on this computer.'); return; }
+    for (const f of found) {
+      const st = f.style.toLowerCase();
+      const key = st.includes('bold') && st.includes('italic') ? 'bi' : st.includes('bold') ? 'b' : st.includes('italic') ? 'i' : 'r';
+      addCustomFont(await (await f.blob()).arrayBuffer(), 'Rockwell', key);
+    }
+    o.settings.font = 'Rockwell';
+    changed(o);
+    refreshProps();
+  } catch (err) {
+    toast('Could not read installed fonts: ' + err.message);
+  }
+}
+
+function letterRows(o) {
+  const s = o.settings;
+  const set = (k) => (v) => { s[k] = v; changed(o); };
+  return [
+    num('Letter size', s.size, set('size'), { min: 0.05, unit: 'mm', title: 'Height of a capital letter' }),
+    num('Letter spacing', s.charSpace, set('charSpace'), { unit: 'mm', step: 0.01 }),
+    num('Line spacing', s.lineSpace, set('lineSpace'), { unit: 'mm', step: 0.01 }),
+    num('Extends out', s.out, set('out'), { min: 0, unit: 'mm', step: 0.01, title: 'How far the letters stand out from the surface' }),
+    num('Extends in', s.embed, set('embed'), { min: 0, unit: 'mm', step: 0.01, title: 'How far the letters reach into the model' }),
+  ];
+}
+
+function generateRows(o) {
+  return section('Generate',
+    button('Generate letters', () => { safeGenerate(o); refreshList(); updateInfo(o); }, 'wide primary'),
+    button('Generate all', () => generateAll(), 'wide', 'Regenerates every region and text line'),
+    check('Update letters while editing', S.autoUpdate, (v) => { S.autoUpdate = v; }),
+    el('p', { class: 'info', id: 'gen-info' }, infoText(o)));
+}
+
+function textRows(o) {
+  const preview = charsToString(o.chars).replace(/\n/g, ' ⏎ ');
+  return [
+    el('div', { class: 'preview', onclick: () => { S.editor = true; refreshProps(); } }, preview || 'No text yet'),
+    button('Edit text…', () => { S.editor = true; refreshProps(); }, 'wide', 'Type the text and set bold, italic or strike-through'),
+  ];
+}
+
+function regionPanel(o) {
+  const s = o.settings;
+  const set = (k) => (v) => { s[k] = v; changed(o); };
+  const setTool = (t) => { S.tool = t; refreshProps(); refreshHint(); brushCursor.visible = false; vp.dirty(); };
+  return [
+    section('Paint the region',
+      toolbar([{ id: 'brush', label: 'Brush' }, { id: 'bucket', label: 'Bucket' }, { id: 'lasso', label: 'Lasso' }], S.tool, setTool),
+      S.tool === 'brush' && toolbar([
+        { id: 'round', label: '●', title: 'Round brush', sticky: true }, { id: 'square', label: '■', title: 'Square brush', sticky: true },
+        { id: 'triangle', label: '▲', title: 'Triangular brush', sticky: true }, { id: 'single', label: '·', title: 'Single face', sticky: true },
+      ], S.brush.shape, (v) => { S.brush.shape = v; refreshProps(); }),
+      S.tool === 'brush' && S.brush.shape !== 'single' && num('Brush size', S.brush.size, (v) => { S.brush.size = v; }, { min: 0.01, unit: 'mm' }),
+      S.tool === 'bucket' && num('Max edge angle', S.bucket.edge, (v) => { S.bucket.edge = v; }, { min: 0, max: 180, step: 1, unit: '°', title: 'Largest bend allowed between two neighbouring faces' }),
+      S.tool === 'bucket' && num('Max curve', S.bucket.total, (v) => { S.bucket.total = v; }, { min: 0, max: 180, step: 1, unit: '°', title: 'Largest turn away from the face you click' }),
+      S.tool && check('Erase instead of paint', S.brush.erase, (v) => { S.brush.erase = v; }),
+      button('Clear painted area', () => {
+        const tris = [];
+        for (let t = 0; t < S.model.T; t++) if (S.model.triRegion[t] === o.rid) tris.push(t);
+        S.model.assign(tris, 0);
+        o.stale = o.generated;
+        refreshColours();
+        updateInfo(o);
+      }, 'wide')),
+    section('Text',
+      selectBox('Preset', PRESETS.map((p) => ({ value: p.id, label: p.name })), S.preset, (v) => { S.preset = v; }),
+      check('Auto-fill in bold', S.autoBold, (v) => { S.autoBold = v; }),
+      button('Auto-fill region', () => {
+        if (!S.model.countRegion(o.rid)) { toast('Paint the region first.'); return; }
+        o.chars = autoFillRegion(S.model, o, S.preset, { b: S.autoBold }, vp.upLocal());
+        safeGenerate(o);
+        refreshList();
+        refreshProps();
+      }, 'wide', 'Fills the region with as many preset words as fit'),
+      ...textRows(o)),
+    section('Letters', ...fontRows(o), ...letterRows(o)),
+    section('Layout in the region',
+      num('Edge gap, sides', s.mSide, set('mSide'), { min: 0, unit: 'mm', step: 0.01 }),
+      num('Edge gap, top', s.mTop, set('mTop'), { min: 0, unit: 'mm', step: 0.01 }),
+      num('Edge gap, bottom', s.mBottom, set('mBottom'), { min: 0, unit: 'mm', step: 0.01 }),
+      num('Rotation', s.angle, set('angle'), { step: 1, unit: '°', title: 'Turns the lines of text on the surface' }),
+      selectBox('Align', [{ value: 'justify', label: 'Fill the line' }, { value: 'left', label: 'Left' }, { value: 'center', label: 'Centre' }, { value: 'right', label: 'Right' }], s.align, set('align')),
+      check('Break words at the edge', s.breakWords, set('breakWords')),
+      num('Mesh detail', s.detail, set('detail'), { min: 0, unit: 'mm', step: 0.01, title: 'Largest triangle edge in the letters. 0 = automatic.' })),
+    generateRows(o),
+    section(null, button('Delete region', () => removeObject(o), 'wide danger')),
+  ];
+}
+
+function linePanel(o) {
+  const s = o.settings;
+  const set = (k) => (v) => { s[k] = v; changed(o); };
+  return [
+    section('Point on the model',
+      toolbar([{ id: 'point', label: o.point ? 'Move the point' : 'Place the point' }], S.tool, (t) => { S.tool = t; refreshProps(); refreshHint(); }),
+      note(o.point ? 'The text is anchored at the gold dot.' : 'Click on the model to place the text.')),
+    section('Text', ...textRows(o)),
+    section('Letters', ...fontRows(o), ...letterRows(o)),
+    section('Layout',
+      num('Rotation', s.angle, set('angle'), { step: 1, unit: '°' }),
+      selectBox('Align', [{ value: 'left', label: 'Starts at the point' }, { value: 'center', label: 'Centred on the point' }, { value: 'right', label: 'Ends at the point' }], s.align, set('align')),
+      num('Mesh detail', s.detail, set('detail'), { min: 0, unit: 'mm', step: 0.01, title: 'Largest triangle edge in the letters. 0 = automatic.' })),
+    generateRows(o),
+    section(null, button('Delete text line', () => removeObject(o), 'wide danger')),
+  ];
+}
+
+function renderEditorFit(node, o) {
+  const i = o.info;
+  if (!o.generated || !i) { node.replaceChildren(note('Generate the letters to see how the text fits.')); return; }
+  const over = i.total - i.placed;
+  node.replaceChildren(...[
+    el('p', { class: 'info' + (over > 0 ? ' warn' : '') }, o.type === 'region'
+      ? `${i.placed} of ${i.total} characters fit (room for about ${i.capacity}).${over > 0 ? ` The last ${over} are left out.` : ''}`
+      : `${i.placed} of ${i.total} characters placed.`),
+    o.type === 'region' && i.lines.length ? el('div', { class: 'lines' }, ...i.lines.map((l) => el('div', {}, l))) : null,
+  ].filter(Boolean));
+}
+
+function editorPanel(o) {
+  const box = el('div', { class: 'editor', contentEditable: 'true', spellcheck: false, html: charsToHtml(o.chars) });
+  const sync = () => {
+    o.chars = htmlToChars(box);
+    if (!o.generated && (o.type === 'line' ? o.point : S.model.countRegion(o.rid))) { safeGenerate(o); updateInfo(o); refreshList(); }
+    else changed(o);
+  };
+  box.addEventListener('input', sync);
+  box.addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); });
+  box.addEventListener('paste', (e) => {
+    e.preventDefault();
+    document.execCommand('insertText', false, (e.clipboardData || window.clipboardData).getData('text/plain'));
+  });
+  const fmt = (label, cmd, title, cls) => el('button', {
+    type: 'button', class: 'tool ' + cls, title, onmousedown: (e) => e.preventDefault(),
+    onclick: () => { box.focus(); document.execCommand(cmd); sync(); },
+  }, label);
+  const fit = el('div', { id: 'editor-fit' });
+  renderEditorFit(fit, o);
+  setTimeout(() => box.focus(), 0);
+  return [
+    section(null, button('← Back', () => { S.editor = false; refreshProps(); }, 'wide')),
+    section('Text',
+      el('div', { class: 'tools' },
+        fmt('B', 'bold', 'Bold (Ctrl+B)', 'f-b'), fmt('I', 'italic', 'Italic (Ctrl+I)', 'f-i'), fmt('S', 'strikeThrough', 'Strike-through', 'f-s'),
+        el('button', { type: 'button', class: 'tool', title: 'Insert a bullet separator', onmousedown: (e) => e.preventDefault(), onclick: () => { box.focus(); document.execCommand('insertText', false, '•'); } }, '•')),
+      box,
+      note('Select text and press B, I or S to style only that part. Use • between words. Enter starts a new line.')),
+    section(o.type === 'region' ? 'How it fits the region' : 'Result', fit),
+  ];
+}
+
+function symbolHome() {
+  const arm = (shape) => { S.placing = { shape, base: builtinBase(shape) }; refreshAll(); };
+  return [
+    section('Add a symbol',
+      toolbar(BUILTIN_SYMBOLS.map((s) => ({ id: s, label: { square: '■ Square', circle: '● Circle', triangle: '▲ Triangle' }[s] })), S.placing && S.placing.shape, (s) => {
+        if (s) arm(s); else { S.placing = null; refreshAll(); }
+      }),
+      button('Upload your own…', async () => {
+        const file = await pickFile('.stl,.3mf,.svg');
+        if (!file) return;
+        await busy('Reading symbol…', async () => {
+          const ext = file.name.split('.').pop().toLowerCase();
+          let base;
+          if (ext === 'svg') base = baseFromSvg(await file.text());
+          else if (ext === 'stl') base = baseFromSoup(parseSTL(await file.arrayBuffer()));
+          else base = baseFromSoup(read3MF(await file.arrayBuffer()).soup);
+          S.placing = { shape: 'custom', base, name: file.name.replace(/\.[^.]+$/, '') };
+          refreshAll();
+        });
+      }, 'wide', 'STL or 3MF (flat side down, Z up) or an SVG outline'),
+      note(S.placing ? 'Now click on the model where the symbol should go.' : 'Pick a symbol, then click on the model. It is laid flat on the surface, pointing up.')),
+    section('Existing symbols', note(S.objects.some((o) => o.type === 'symbol') ? 'Click a highlighted symbol in the view, or pick it in the list on the left.' : 'None yet.')),
+  ];
+}
+
+function symbolPanel(o) {
+  const m = o.mesh;
+  const rebuild = () => { rebuildSymbol(o, S.model); vp.dirty(); };
+  const deg = (r) => round(r * 180 / Math.PI, 2);
+  return [
+    section('Move, rotate, scale',
+      toolbar([{ id: 'translate', label: 'Move', sticky: true }, { id: 'rotate', label: 'Rotate', sticky: true }, { id: 'scale', label: 'Scale', sticky: true }], S.symTool, (t) => { S.symTool = t; refreshGizmo(); refreshProps(); }),
+      xyz('Position', m.position.toArray(), (v) => { m.position.fromArray(v); rebuild(); }, { unit: 'mm' }),
+      xyz('Rotation', [deg(m.rotation.x), deg(m.rotation.y), deg(m.rotation.z)], (v) => { m.rotation.set(v[0] * Math.PI / 180, v[1] * Math.PI / 180, v[2] * Math.PI / 180); rebuild(); }, { unit: '°', step: 1 }),
+      xyz('Size', [m.scale.x * o.ext[0], m.scale.y * o.ext[1], m.scale.z * o.ext[2]], (v, i) => {
+        const want = ['x', 'y', 'z'].map((a, k) => Math.max(1e-4, v[k]) / o.ext[k]);
+        if (S.uniform) {
+          const r = want[i] / m.scale.getComponent(i);
+          m.scale.multiplyScalar(r);
+        } else m.scale.fromArray(want);
+        rebuild();
+        refreshProps();
+      }, { unit: 'mm', min: 0.001 }),
+      check('Keep proportions', S.uniform, (v) => { S.uniform = v; })),
+    section('Fit to the surface',
+      check('Warp to the surface', o.warped, (v) => { o.warped = v; rebuild(); }),
+      note('Bends the symbol so it follows the model underneath it. It re-fits whenever you move it.'),
+      button('Snap onto the surface', () => {
+        const hit = S.model.closest(m.position);
+        if (!hit) return;
+        m.position.copy(hit.point);
+        m.quaternion.copy(surfaceQuaternion(S.model.normal(hit.tri), vp.upLocal()));
+        rebuild();
+        refreshProps();
+      }, 'wide', 'Moves the symbol to the nearest point on the model and lays it flat'),
+      num('Extends in', o.embed, (v) => { o.embed = v; rebuild(); }, { min: 0, unit: 'mm', step: 0.01, title: 'How far the base reaches into the model' })),
+    section('Manual warp',
+      num('Bend across', o.bendX, (v) => { o.bendX = v; rebuild(); }, { step: 1, min: -350, max: 350, unit: '°', title: 'Curls the symbol left-to-right. Negative bends the other way.' }),
+      num('Bend up-down', o.bendY, (v) => { o.bendY = v; rebuild(); }, { step: 1, min: -350, max: 350, unit: '°' }),
+      note('Use these when you want a curve the surface does not give you.')),
+    section(null,
+      button('Duplicate symbol', () => duplicateSymbol(o), 'wide'),
+      button('Delete symbol', () => removeObject(o), 'wide danger')),
+  ];
+}
+
+function objectPanel() {
+  const root = vp.root;
+  const deg = (r) => round(r * 180 / Math.PI, 2);
+  const turn = (axis) => button('+90° ' + axis.toUpperCase(), () => {
+    const v = new THREE.Vector3(axis === 'x' ? 1 : 0, axis === 'y' ? 1 : 0, axis === 'z' ? 1 : 0);
+    root.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(v, Math.PI / 2));
+    vp.recenter(S.model);
+    refreshProps();
+  });
+  const size = S.model.geometry.boundingBox.getSize(new THREE.Vector3());
+  let detail = S.detail;
+  return [
+    section('Orientation',
+      toolbar([{ id: 'rotate', label: 'Rotate', sticky: true }, { id: 'lay', label: 'Lay on face', sticky: true }], S.objTool, (t) => { S.objTool = t; refreshAll(); }),
+      S.objTool === 'lay' && check('Triangular facet', S.facet, (v) => { S.facet = v; refreshAll(); }),
+      S.objTool === 'lay' && note(S.facet ? 'Click any triangle of the model to put it on the ground.' : 'Click one of the pale patches to put that side on the ground.'),
+      xyz('Rotation', [deg(root.rotation.x), deg(root.rotation.y), deg(root.rotation.z)], (v) => {
+        root.rotation.set(v[0] * Math.PI / 180, v[1] * Math.PI / 180, v[2] * Math.PI / 180);
+        vp.recenter(S.model);
+      }, { unit: '°', step: 1 }),
+      el('div', { class: 'btnrow' }, turn('x'), turn('y'), turn('z')),
+      button('Reset orientation', () => { root.quaternion.identity(); vp.recenter(S.model); refreshProps(); }, 'wide'),
+      note('The model always stays centred on the plate, resting on the ground.')),
+    section('Model',
+      el('p', { class: 'info' }, `${round(size.x, 1)} × ${round(size.y, 1)} × ${round(size.z, 1)} mm · ${S.model.T.toLocaleString()} triangles`),
+      num('Paint detail', detail, (v) => { detail = v; }, { min: 0.005, step: 0.01, digits: 3, unit: 'mm', title: 'Largest triangle edge of the working mesh. Smaller = finer region edges, slower.' }),
+      button('Apply paint detail', async () => {
+        const painted = S.objects.some((o) => o.type === 'region' && S.model.countRegion(o.rid));
+        if (painted && !(await modal('Re-mesh the model?', 'Painted regions are cleared when the paint detail changes. Text lines and symbols are kept.', [{ label: 'Cancel', value: false }, { label: 'Re-mesh', value: true, primary: true }]))) return;
+        remesh(detail);
+      }, 'wide')),
+  ];
+}
+
+// ------------------------------------------------------------ lay on face
+
+let hullGroup = null, hullHover = null;
+
+function showHull() {
+  if (hullGroup) return;
+  const m = S.model;
+  const stride = Math.max(1, Math.floor(m.V / 4000));
+  const pts = [];
+  for (let v = 0; v < m.V; v += stride) pts.push(new THREE.Vector3(m.pos[v * 3], m.pos[v * 3 + 1], m.pos[v * 3 + 2]));
+  let hull;
+  try { hull = new ConvexHull().setFromPoints(pts); } catch (err) { return; }
+  const groups = [];
+  let total = 0;
+  for (const face of hull.faces) {
+    total += face.area;
+    let g = groups.find((x) => x.normal.dot(face.normal) > 0.9995 && Math.abs(x.constant - face.constant) < m.diag * 2e-3);
+    if (!g) { g = { normal: face.normal.clone(), constant: face.constant, area: 0, verts: [] }; groups.push(g); }
+    g.area += face.area;
+    let e = face.edge;
+    do { const p = e.head().point; g.verts.push(p.x, p.y, p.z); e = e.next; } while (e !== face.edge);
+  }
+  hullGroup = new THREE.Group();
+  groups.sort((a, b) => b.area - a.area);
+  for (const g of groups.slice(0, 80)) {
+    if (g.area < total * 0.004) break;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(g.verts), 3));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.32, side: THREE.DoubleSide, depthWrite: false }));
+    mesh.position.copy(g.normal).multiplyScalar(m.diag * 0.004);
+    mesh.userData.normal = g.normal;
+    hullGroup.add(mesh);
+  }
+  vp.root.add(hullGroup);
+}
+
+function hideHull() {
+  if (!hullGroup) return;
+  vp.root.remove(hullGroup);
+  hullGroup.traverse((c) => { if (c.geometry) { c.geometry.dispose(); c.material.dispose(); } });
+  hullGroup = null;
+  hullHover = null;
+}
+
+function layOn(normalLocal) {
+  const world = normalLocal.clone().applyQuaternion(vp.root.quaternion).normalize();
+  vp.root.quaternion.premultiply(new THREE.Quaternion().setFromUnitVectors(world, new THREE.Vector3(0, 0, -1)));
+  vp.recenter(S.model);
+  refreshProps();
+}
+
+// ------------------------------------------------------------ pointer tools
+
+const brushCursor = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffd9a0, depthTest: false, transparent: true }));
+brushCursor.renderOrder = 10;
+brushCursor.visible = false;
+brushCursor.frustumCulled = false;
+vp.scene.add(brushCursor);
+
+function pickModel(ev) {
+  const hit = vp.pick(ev, [S.model.mesh]);
+  if (!hit) return null;
+  return { tri: hit.faceIndex, world: hit.point, local: vp.root.worldToLocal(hit.point.clone()) };
+}
+
+// brush frame on the surface, in model space
+function brushFrame(tri) {
+  const n = S.model.normal(tri);
+  const inv = vp.root.quaternion.clone().invert();
+  const u = new THREE.Vector3().setFromMatrixColumn(vp.camera.matrixWorld, 0).applyQuaternion(inv);
+  u.addScaledVector(n, -u.dot(n));
+  if (u.lengthSq() < 1e-8) u.set(1, 0, 0).addScaledVector(n, -n.x);
+  u.normalize();
+  return { n, u, v: new THREE.Vector3().crossVectors(n, u) };
+}
+
+function updateBrushCursor(ev) {
+  const o = selected();
+  const show = S.mode === 'lettering' && o && o.type === 'region' && S.tool === 'brush';
+  const hit = show ? pickModel(ev) : null;
+  if (!hit) {
+    if (brushCursor.visible) { brushCursor.visible = false; vp.dirty(); }
+    return;
+  }
+  const { n, u, v } = brushFrame(hit.tri);
+  const r = S.brush.shape === 'single' ? S.model.diag * 0.004 : S.brush.size / 2;
+  const ring = [];
+  if (S.brush.shape === 'square') ring.push([-r, -r], [r, -r], [r, r], [-r, r]);
+  else if (S.brush.shape === 'triangle') ring.push([0, r], [-r * 0.866, -r / 2], [r * 0.866, -r / 2]);
+  else for (let k = 0; k < 40; k++) ring.push([Math.cos(k / 40 * Math.PI * 2) * r, Math.sin(k / 40 * Math.PI * 2) * r]);
+  const pts = ring.map(([a, b]) => vp.root.localToWorld(hit.local.clone().addScaledVector(u, a).addScaledVector(v, b).addScaledVector(n, S.model.diag * 0.002)));
+  brushCursor.geometry.dispose();
+  brushCursor.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+  brushCursor.visible = true;
+  vp.dirty();
+}
+
+function applyPaint(tris, erase) {
+  const o = selected();
+  if (!o || o.type !== 'region' || !tris.length) return;
+  const touched = erase ? S.model.assign(tris, 0, o.rid) : S.model.assign(tris, o.rid);
+  if (!touched.size) return;
+  for (const r of S.objects) if (r.type === 'region' && touched.has(r.rid) && r.generated) r.stale = true;
+  S.model.recolor(colourOf, tris);
+  vp.dirty();
+}
+
+function paintAt(ev, erase) {
+  const hit = pickModel(ev);
+  if (!hit) return;
+  const { n, u, v } = brushFrame(hit.tri);
+  applyPaint(S.model.brushTris(hit.tri, hit.local, S.brush.size / 2, S.brush.shape, u, v, n), erase);
+}
+
+function lassoTris(points) {
+  const m = S.model;
+  const rect = canvas.getBoundingClientRect();
+  vp.root.updateMatrixWorld(true);
+  vp.camera.updateMatrixWorld(true);
+  const mvp = new THREE.Matrix4().multiplyMatrices(vp.camera.projectionMatrix, vp.camera.matrixWorldInverse).multiply(vp.root.matrixWorld);
+  const cam = vp.root.worldToLocal(vp.camera.position.clone());
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of points) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+  const inPoly = (x, y) => {
+    let inside = false;
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+      const a = points[i], b = points[j];
+      if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) inside = !inside;
+    }
+    return inside;
+  };
+  const out = [];
+  const c = new THREE.Vector3(), p = new THREE.Vector3(), ray = new THREE.Ray();
+  const eps = m.diag * 2e-3;
+  for (let t = 0; t < m.T; t++) {
+    m.centroid(t, c);
+    if (m.faceN[t * 3] * (cam.x - c.x) + m.faceN[t * 3 + 1] * (cam.y - c.y) + m.faceN[t * 3 + 2] * (cam.z - c.z) <= 0) continue;
+    p.copy(c).applyMatrix4(mvp);
+    if (p.z < -1 || p.z > 1) continue;
+    const sx = (p.x + 1) / 2 * rect.width, sy = (1 - p.y) / 2 * rect.height;
+    if (sx < x0 || sx > x1 || sy < y0 || sy > y1 || !inPoly(sx, sy)) continue;
+    const dist = cam.distanceTo(c);
+    ray.origin.copy(cam);
+    ray.direction.subVectors(c, cam).normalize();
+    const hit = m.bvh.raycastFirst(ray, THREE.DoubleSide);
+    if (hit && hit.faceIndex !== t && hit.distance < dist - eps) continue;
+    out.push(t);
+  }
+  return out;
+}
+
+let down = null, stroke = null, lasso = null;
+const lassoLine = $('lasso').firstElementChild;
+
+app.addEventListener('pointerdown', (ev) => {
+  if (ev.target !== canvas || !S.model) return;
+  down = { x: ev.clientX, y: ev.clientY, button: ev.button, used: false };
+  if (ev.button !== 0 || ev.altKey) return;
+  if (vp.gizmo.object && vp.gizmo.axis) { down.used = true; return; }
+  const o = selected();
+  if (S.mode !== 'lettering' || !o || o.type !== 'region' || !S.tool) return;
+  const erase = S.brush.erase !== ev.shiftKey;
+  if (S.tool === 'lasso') {
+    const r = canvas.getBoundingClientRect();
+    lasso = { pts: [[ev.clientX - r.left, ev.clientY - r.top]], erase };
+    vp.orbit.enabled = false;
+    down.used = true;
+    return;
+  }
+  const hit = pickModel(ev);
+  if (!hit) return;
+  down.used = true;
+  vp.orbit.enabled = false;
+  if (S.tool === 'bucket') {
+    applyPaint(S.model.bucketTris(hit.tri, S.bucket.edge, S.bucket.total), erase);
+  } else if (S.tool === 'brush') {
+    stroke = { x: ev.clientX, y: ev.clientY, erase };
+    paintAt(ev, erase);
+  }
+}, true);
+
+window.addEventListener('pointermove', (ev) => {
+  if (!S.model) return;
+  if (stroke) {
+    const dx = ev.clientX - stroke.x, dy = ev.clientY - stroke.y;
+    const steps = Math.min(24, Math.max(1, Math.ceil(Math.hypot(dx, dy) / 6)));
+    for (let k = 1; k <= steps; k++) paintAt({ clientX: stroke.x + dx * k / steps, clientY: stroke.y + dy * k / steps }, stroke.erase);
+    stroke.x = ev.clientX; stroke.y = ev.clientY;
+  } else if (lasso) {
+    const r = canvas.getBoundingClientRect();
+    lasso.pts.push([ev.clientX - r.left, ev.clientY - r.top]);
+    lassoLine.setAttribute('points', lasso.pts.map((p) => p.join(',')).join(' '));
+  }
+  if (ev.target === canvas && !lasso && !ev.buttons) {
+    updateBrushCursor(ev);
+    if (hullGroup) {
+      const hit = vp.pick(ev, hullGroup.children);
+      const mesh = hit ? hit.object : null;
+      if (mesh !== hullHover) {
+        if (hullHover) hullHover.material.opacity = 0.32;
+        if (mesh) mesh.material.opacity = 0.75;
+        hullHover = mesh;
+        vp.dirty();
+      }
+    }
+  } else if (stroke) updateBrushCursor(ev);
+});
+
+window.addEventListener('pointerup', (ev) => {
+  vp.orbit.enabled = !vp.gizmo.dragging;
+  const d = down;
+  down = null;
+  if (stroke || lasso) {
+    if (lasso) {
+      if (lasso.pts.length > 3) applyPaint(lassoTris(lasso.pts), lasso.erase);
+      lassoLine.setAttribute('points', '');
+    }
+    stroke = lasso = null;
+    const o = selected();
+    if (o) updateInfo(o);
+    refreshList();
+    return;
+  }
+  if (!d || !S.model || d.button !== 0 || ev.target !== canvas) return;
+  if (d.used) {
+    const o = selected();
+    if (o) { updateInfo(o); refreshList(); }
+    return;
+  }
+  if (Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 4) return;
+  handleClick(ev);
+});
+
+function handleClick(ev) {
+  const o = selected();
+  if (S.mode === 'lettering') {
+    if (o && o.type === 'line' && S.tool === 'point') {
+      const hit = pickModel(ev);
+      if (!hit) return;
+      o.point = hit.local.toArray();
+      updateMarker(o);
+      S.tool = null;
+      safeGenerate(o);
+      refreshAll();
+      return;
+    }
+    const meshes = S.objects.filter((x) => isLettering(x) && x.mesh).map((x) => x.mesh);
+    const model = pickModel(ev);
+    const onLetters = vp.pick(ev, meshes);
+    if (onLetters && (!model || onLetters.distance <= model.world.distanceTo(vp.raycaster.ray.origin) + S.model.diag * 0.01)) {
+      select(S.objects.find((x) => x.mesh === onLetters.object));
+      return;
+    }
+    if (model) {
+      const rid = S.model.triRegion[model.tri];
+      const r = rid && S.objects.find((x) => x.type === 'region' && x.rid === rid);
+      if (r && r !== o) select(r);
+    }
+  } else if (S.mode === 'symbol') {
+    if (S.placing) {
+      const hit = pickModel(ev);
+      if (!hit) return;
+      const n = S.model.normal(hit.tri);
+      const sym = addSymbol(S.placing, hit.local, surfaceQuaternion(n, vp.upLocal()));
+      select(sym);
+      return;
+    }
+    const hit = vp.pick(ev, S.objects.filter((x) => x.type === 'symbol').map((x) => x.mesh));
+    const sym = hit && S.objects.find((x) => x.mesh === hit.object);
+    if (sym && sym !== o) select(sym);
+  } else if (S.mode === 'object' && S.objTool === 'lay') {
+    if (S.facet) {
+      const hit = pickModel(ev);
+      if (hit) layOn(S.model.normal(hit.tri));
+    } else if (hullGroup) {
+      const hit = vp.pick(ev, hullGroup.children);
+      if (hit) layOn(hit.object.userData.normal);
+    }
+  }
+}
+
+window.addEventListener('keydown', (ev) => {
+  if (!S.model || !$('modal').hidden) return;
+  const typing = /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName) || ev.target.isContentEditable;
+  if (ev.key === 'Escape') {
+    if (typing && !S.editor) { ev.target.blur(); return; }
+    if (S.editor) { S.editor = false; refreshProps(); }
+    else if (S.placing) { S.placing = null; refreshAll(); }
+    else if (S.tool) { S.tool = null; refreshAll(); }
+    else if (S.mode === 'object' && S.objTool === 'lay') { S.objTool = 'rotate'; refreshAll(); }
+    else if (S.sel !== null) select(null);
+  } else if (ev.key === 'Delete' && !typing) {
+    const o = selected();
+    if (o) removeObject(o);
+  }
+});
+
+// ------------------------------------------------------------ export / project
+
+function collectParts() {
+  const parts = [{ name: S.name, pos: S.model.pos, idx: S.model.idx }];
+  const v = new THREE.Vector3();
+  for (const o of S.objects) {
+    if (isLettering(o) && o.geo) parts.push({ name: o.name, pos: o.geo.pos, idx: o.geo.idx });
+    if (o.type === 'symbol') {
+      o.mesh.updateMatrix();
+      const src = o.mesh.geometry.getAttribute('position').array;
+      const pos = new Float32Array(src.length);
+      for (let i = 0; i < src.length; i += 3) {
+        v.set(src[i], src[i + 1], src[i + 2]).applyMatrix4(o.mesh.matrix);
+        pos[i] = v.x; pos[i + 1] = v.y; pos[i + 2] = v.z;
+      }
+      let idx = o.base.idx;
+      if (o.mesh.matrix.determinant() < 0) { // mirrored: flip winding
+        idx = new Uint32Array(idx);
+        for (let t = 0; t < idx.length; t += 3) { const s = idx[t + 1]; idx[t + 1] = idx[t + 2]; idx[t + 2] = s; }
+      }
+      parts.push({ name: o.name, pos, idx });
+    }
+  }
+  return parts;
+}
+
+function warnStale() {
+  const n = S.objects.filter((o) => isLettering(o) && (o.stale || !o.generated)).length;
+  if (n) toast(`${n} lettering item${n > 1 ? 's are' : ' is'} not generated or out of date. Press "Generate all" to include the latest letters.`, 7000);
+}
+
+function exportModel(fmt) {
+  return busy('Exporting…', () => {
+    vp.root.updateMatrix();
+    const parts = collectParts();
+    if (fmt === 'stl') download(writeSTL(parts, vp.root.matrix), `${S.name}_deathwatch.stl`, 'model/stl');
+    else download(write3MF(parts, vp.root.matrix, S.name), `${S.name}_deathwatch.3mf`, 'model/3mf');
+    warnStale();
+  });
+}
+
+function saveProject() {
+  return busy('Saving project…', () => {
+    vp.root.updateMatrix();
+    const files = {
+      'mesh_pos.bin': bytes(S.model.pos), 'mesh_idx.bin': bytes(S.model.idx), 'tri_region.bin': bytes(S.model.triRegion),
+    };
+    const fonts = [];
+    for (const fam of families.values()) {
+      if (!fam.custom) continue;
+      const entry = { name: fam.name, variants: {} };
+      for (const [key, data] of Object.entries(fam.data)) {
+        const file = `font_${fonts.length}_${key}.bin`;
+        files[file] = new Uint8Array(data);
+        entry.variants[key] = file;
+      }
+      fonts.push(entry);
+    }
+    const objects = S.objects.map((o) => {
+      if (o.type === 'symbol') {
+        files[`sym_${o.id}_pos.bin`] = bytes(o.base.pos);
+        files[`sym_${o.id}_idx.bin`] = bytes(o.base.idx);
+        return {
+          type: o.type, id: o.id, name: o.name, shape: o.shape, position: o.mesh.position.toArray(), quaternion: o.mesh.quaternion.toArray(),
+          scale: o.mesh.scale.toArray(), embed: o.embed, bendX: o.bendX, bendY: o.bendY, warped: o.warped,
+        };
+      }
+      const base = { type: o.type, id: o.id, name: o.name, chars: packChars(o.chars), settings: o.settings, generated: o.generated };
+      return o.type === 'region' ? { ...base, rid: o.rid } : { ...base, point: o.point };
+    });
+    const json = {
+      app: 'deathwatch-lettering-tool', version: 1, name: S.name, detail: S.detail, nextId: S.nextId,
+      quaternion: vp.root.quaternion.toArray(), objects, fonts,
+    };
+    files['project.json'] = u8.strToU8(JSON.stringify(json));
+    download(write3MF(collectParts(), vp.root.matrix, S.name, files), `${S.name}_project.3mf`, 'model/3mf');
+    warnStale();
+  });
+}
+
+const typed = (Type, data) => new Type(data.slice().buffer);
+
+async function loadProject(project) {
+  await busy('Opening project…', () => {
+    const { json, files } = project;
+    const pos = typed(Float32Array, files['mesh_pos.bin']);
+    const idx = typed(Uint32Array, files['mesh_idx.bin']);
+    clearObjects();
+    hideHull();
+    for (const f of json.fonts || []) {
+      for (const [key, file] of Object.entries(f.variants)) {
+        if (files[file]) addCustomFont(files[file].slice().buffer, f.name, key);
+      }
+    }
+    buildModel(pos, idx);
+    S.source = { pos, idx };
+    S.name = json.name || 'model';
+    S.detail = json.detail || round(S.model.diag / 120, 3);
+    const regions = typed(Uint16Array, files['tri_region.bin']);
+    if (regions.length === S.model.T) S.model.triRegion.set(regions);
+    vp.root.quaternion.fromArray(json.quaternion || [0, 0, 0, 1]);
+    vp.recenter(S.model);
+    vp.frame(S.model.diag);
+    applyDefaults();
+    for (const d of json.objects || []) {
+      if (d.type === 'symbol') {
+        const base = { pos: typed(Float32Array, files[`sym_${d.id}_pos.bin`]), idx: typed(Uint32Array, files[`sym_${d.id}_idx.bin`]) };
+        const o = addSymbol({ shape: d.shape, base, name: d.name, params: { embed: d.embed, bendX: d.bendX, bendY: d.bendY, warped: d.warped } },
+          new THREE.Vector3().fromArray(d.position), new THREE.Quaternion().fromArray(d.quaternion), new THREE.Vector3().fromArray(d.scale));
+        o.id = d.id;
+        continue;
+      }
+      const o = {
+        id: d.id, type: d.type, name: d.name, chars: unpackChars(d.chars),
+        settings: { ...defaultTextSettings(S.model.diag, DEFAULT_FONT), ...d.settings },
+        mesh: null, geo: null, info: null, stale: false, generated: false,
+      };
+      if (!families.has(o.settings.font)) o.settings.font = DEFAULT_FONT;
+      if (d.type === 'region') o.rid = d.rid;
+      else { o.point = d.point; o.marker = null; updateMarker(o); }
+      S.objects.push(o);
+      if (d.generated) generate(o);
+    }
+    S.nextId = Math.max(json.nextId || 1, ...S.objects.map((o) => o.id + 1));
+    S.mode = 'lettering';
+    $('start').hidden = true;
+    refreshAll();
+  });
+}
+
+// ------------------------------------------------------------ opening files
+
+async function confirmReplace(what) {
+  if (!S.model) return true;
+  return modal('Start on ' + what + '?', 'Everything in the current scene is discarded. Save the project first if you want to keep it.',
+    [{ label: 'Keep current scene', value: false }, { label: 'Load ' + what, value: true, primary: true }]);
+}
+
+async function openFile(file) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  try {
+    if (ext === 'stl') {
+      const soup = parseSTL(await file.arrayBuffer());
+      if (await confirmReplace('the new model')) await loadSoup(soup, file.name);
+    } else if (ext === '3mf') {
+      const buffer = await file.arrayBuffer();
+      const res = await busy('Reading 3MF…', () => read3MF(buffer));
+      if (!res) return;
+      if (res.project) { if (await confirmReplace('the saved project')) await loadProject(res.project); }
+      else if (await confirmReplace('the new model')) await loadSoup(res.soup, file.name);
+    } else if (['ttf', 'otf', 'woff'].includes(ext)) {
+      const fam = addCustomFont(await file.arrayBuffer());
+      toast(`Font "${fam.name}" added.`);
+      if (S.model) refreshProps();
+    } else toast('Drop an .stl or .3mf file (or a .ttf / .otf font).');
+  } catch (err) {
+    console.error(err);
+    toast('Could not open ' + file.name + ': ' + (err.message || err), 7000);
+  }
+}
+
+let dragDepth = 0;
+window.addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; $('dropveil').hidden = false; });
+window.addEventListener('dragleave', (e) => { e.preventDefault(); if (--dragDepth <= 0) { dragDepth = 0; $('dropveil').hidden = true; } });
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  $('dropveil').hidden = true;
+  for (const f of Array.from(e.dataTransfer.files)) await openFile(f);
+});
+
+// ------------------------------------------------------------ static UI
+
+$('btn-browse').addEventListener('click', async () => { const f = await pickFile('.stl,.3mf'); if (f) openFile(f); });
+for (const b of document.querySelectorAll('[data-test]')) {
+  b.addEventListener('click', () => (b.dataset.test === 'pad' ? loadSoup(shoulderPad(), 'shoulder_pad') : loadSoup(flatPlate(), 'flat_plate')));
+}
+for (const b of $('modebar').children) b.addEventListener('click', () => setMode(b.dataset.mode));
+
+const toggle = (id, fn) => $(id).addEventListener('click', () => { fn($(id).classList.toggle('on')); });
+toggle('vis-wire', (on) => vp.setWireframe(on));
+toggle('vis-shadow', (on) => vp.setShadows(on));
+toggle('vis-silver', (on) => vp.setSilver(on));
+
+$('btn-export').addEventListener('click', (e) => { e.stopPropagation(); if (S.model) $('export-menu').hidden = !$('export-menu').hidden; });
+window.addEventListener('click', () => { $('export-menu').hidden = true; });
+for (const b of $('export-menu').children) b.addEventListener('click', () => exportModel(b.dataset.fmt));
+$('btn-save').addEventListener('click', () => { if (S.model) saveProject(); });
+
+// resizable side panels
+for (const grip of document.querySelectorAll('.grip')) {
+  grip.addEventListener('pointerdown', (ev) => {
+    ev.preventDefault();
+    const panel = grip.parentElement;
+    const left = panel.id === 'left';
+    const start = { x: ev.clientX, y: ev.clientY, w: panel.offsetWidth, h: panel.offsetHeight };
+    const mode = grip.dataset.grip;
+    const move = (e) => {
+      if (mode.includes('x')) panel.style.width = Math.max(150, Math.min(app.clientWidth - 40, start.w + (left ? 1 : -1) * (e.clientX - start.x))) + 'px';
+      if (mode.includes('y')) panel.style.height = Math.max(90, Math.min(app.clientHeight - panel.offsetTop - 6, start.h + e.clientY - start.y)) + 'px';
+    };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+}
+
+loadBuiltinFonts().catch((err) => {
+  console.error(err);
+  toast('The fonts could not be loaded. Open the tool through a web server (see the README), not as a local file.', 12000);
+});
