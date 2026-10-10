@@ -9,6 +9,7 @@ import { acceleratedRaycast } from 'three-mesh-bvh';
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
 const GRAY = 0xbfc2c6, ADDON = 0xdfe1e4;
+const ROUGH = 0.58, ENV = 0.45; // matt resin look, with enough reflection to show the form
 
 export class Viewport {
   constructor(canvas) {
@@ -26,17 +27,21 @@ export class Viewport {
 
     this.envMap = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environment = this.envMap;
-    this.scene.environmentIntensity = 0.35;
+    this.scene.environmentIntensity = ENV;
 
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x3c3f45, 1.0));
-    this.sun = new THREE.DirectionalLight(0xffffff, 2.2);
+    // key, fill and rim: the key models the form, the rim lifts the edge off the dark backdrop
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x2c2f35, 0.35));
+    this.sun = new THREE.DirectionalLight(0xfff6ea, 1.9);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.0005;
+    this.sun.shadow.radius = 3;
     this.scene.add(this.sun, this.sun.target);
     // a soft fill that follows the camera so the model never goes black
-    this.fill = new THREE.DirectionalLight(0xffffff, 0.7);
+    this.fill = new THREE.DirectionalLight(0xffffff, 0.35);
     this.scene.add(this.fill, this.fill.target);
+    this.rim = new THREE.DirectionalLight(0xcfdcff, 0.8);
+    this.scene.add(this.rim, this.rim.target);
 
     this.root = new THREE.Group(); // model + everything parented to it
     this.scene.add(this.root);
@@ -44,9 +49,13 @@ export class Viewport {
     this.ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.45 }));
     this.ground.receiveShadow = true;
     this.scene.add(this.ground);
+    // a faint pool of light under the model, so it sits on something and its shadow shows
+    this.floor = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: poolTexture(), transparent: true, depthWrite: false, toneMapped: false }));
+    this.floor.renderOrder = -1;
+    this.scene.add(this.floor);
     this.grid = null;
 
-    const std = (extra) => new THREE.MeshStandardMaterial({ color: GRAY, roughness: 0.7, metalness: 0, flatShading: true, side: THREE.DoubleSide, ...extra });
+    const std = (extra) => new THREE.MeshStandardMaterial({ color: GRAY, roughness: ROUGH, metalness: 0, flatShading: true, side: THREE.DoubleSide, ...extra });
     this.materials = {
       main: std({ vertexColors: true, flatShading: false }),
       addon: std({ color: ADDON }), // a touch lighter so letters read against the model
@@ -102,8 +111,11 @@ export class Viewport {
     this.grid.material.opacity = 0.55;
     this.scene.add(this.grid);
     this.ground.scale.set(g, g, 1);
+    this.floor.scale.set(diag * 3.2, diag * 3.2, 1);
+    this.floor.position.z = -diag * 0.002;
 
-    this.sun.position.set(diag * 0.7, -diag * 0.9, diag * 1.6);
+    this.sun.position.set(-diag * 0.9, -diag * 0.55, diag * 1.5);
+    this.rim.position.set(diag * 0.9, diag * 1.3, diag * 0.9);
     const cam = this.sun.shadow.camera;
     cam.left = cam.bottom = -diag; cam.right = cam.top = diag;
     cam.near = diag * 0.05; cam.far = diag * 4;
@@ -171,10 +183,25 @@ export class Viewport {
   setSilver(on) {
     for (const m of Object.values(this.materials)) {
       m.metalness = on ? 1 : 0;
-      m.roughness = on ? 0.27 : 0.7;
+      m.roughness = on ? 0.3 : ROUGH;
       m.color.set(on ? 0xe6e9ec : (m === this.materials.main ? GRAY : ADDON));
     }
-    this.scene.environmentIntensity = on ? 1.15 : 0.35;
+    this.scene.environmentIntensity = on ? 1.15 : ENV;
     this.dirty();
   }
+}
+
+function poolTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+  g.addColorStop(0, 'rgba(176, 182, 192, 0.5)');
+  g.addColorStop(0.5, 'rgba(130, 136, 146, 0.2)');
+  g.addColorStop(1, 'rgba(120, 126, 136, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
