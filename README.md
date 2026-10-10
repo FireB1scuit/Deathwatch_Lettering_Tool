@@ -24,12 +24,23 @@ python serve.py
 
 Then open <http://localhost:8080>. Pass another port as an argument if 8080 is taken (`python serve.py 9000`).
 
-## Deploy on GitHub Pages
+## Deploy on Firebase Hosting
 
-1. Push to `main`.
-2. In the repository settings, under **Pages**, choose **Deploy from a branch**, branch `main`, folder `/ (root)`.
+The live site is <https://deathwatch-lettering.web.app>, hosted on the free Firebase Spark plan. [`firebase.json`](firebase.json) serves `src/` as the site root and [`.firebaserc`](.firebaserc) names the Firebase project.
 
-The root `index.html` forwards to `src/`, so the site opens at `https://<user>.github.io/<repo>/`. All paths are relative, and every library and font is vendored in `src/vendor` and `src/fonts`, so the site has no outside dependencies.
+Test on localhost first. The site is only updated from `main`, once `main` is ready to publish:
+
+```
+npm install -g firebase-tools
+firebase login
+git checkout main
+git pull
+firebase deploy --only hosting
+```
+
+The first two commands are needed once per machine. `firebase deploy` uploads whatever is in `src/` on disk, so deploy from a clean `main`, not from a feature branch or with uncommitted changes.
+
+All paths are relative, and every library and font is vendored in `src/vendor` and `src/fonts`, so the site has no outside dependencies.
 
 ## Using it
 
