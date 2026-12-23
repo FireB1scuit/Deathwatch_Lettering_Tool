@@ -10,13 +10,12 @@ All testing happens on a local server. The app must keep working when served fro
 - `docker compose up -d` does the same through nginx, with `src/` mounted live.
 - Opening `src/index.html` as a file does not work; the modules and fonts need a web server.
 
-Keep every path in `src/` relative and do not add anything that only works on the Firebase domain (absolute URLs to the live site, Firebase SDK calls, Firebase-only rewrites or redirects). If `firebase.json` gains a behaviour the app depends on, `serve.py` and `docker/nginx.conf` need the same behaviour.
+Keep every path in `src/` relative. The live site sits in a subfolder (`/Deathwatch_Lettering_Tool/`), so a path that starts with `/` works on localhost and breaks when published. Do not add absolute URLs to the live site either. GitHub Pages only serves files, so nothing may depend on server rewrites, redirects or custom headers.
 
-## Deploying: Firebase Hosting, from `main` only
+## Deploying: GitHub Pages, from `main` only
 
-The live site is <https://deathwatch-lettering.web.app> (Firebase project `deathwatch-lettering`, free Spark plan). `firebase.json` serves the `src/` folder as the site root.
+The live site is <https://fireb1scuit.github.io/Deathwatch_Lettering_Tool/>. `.github/workflows/deploy.yml` publishes the `src/` folder as the site root on every push to `main`. The repository setting **Settings > Pages > Source** has to be **GitHub Actions**.
 
-- Do not deploy from a feature branch or with uncommitted changes. `firebase deploy` uploads whatever is in `src/` on disk, so a deploy from a work-in-progress branch publishes unfinished work.
-- Work is tested on localhost until it is merged into `main` and `main` is ready to publish. Only then is Firebase updated.
-- Do not run `firebase deploy` unless the user asks for it.
-- To publish: check out an up-to-date, clean `main` and run `firebase deploy --only hosting`. If Firebase workflows exist in `.github/workflows/`, a merge to `main` deploys automatically and the manual command is not needed.
+- A push to `main` publishes, so `main` only gets finished work. Do everything else on a feature branch, commit in small steps and push the branch regularly.
+- Work is tested on localhost before it is merged into `main`.
+- Do not merge or push to `main` unless the user asks for it.

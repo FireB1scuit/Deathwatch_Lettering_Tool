@@ -114,7 +114,7 @@ single page app, so that other then the initial download, all processing will ha
 For running during for testing purposes you can make use of a docker container so i can easilly turn it on when i want to.
 
 # deployment
-Single page app deployed via Firebase Hosting from the main branch.
+Single page app deployed via github pages from the main branch.
 any branch must also be able to run locally to verify it works correctly
 
 # development
