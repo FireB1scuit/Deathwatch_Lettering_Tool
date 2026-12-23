@@ -16,8 +16,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 Handler.extensions_map.update({".js": "text/javascript", ".mjs": "text/javascript", ".woff": "font/woff"})
 
+class Server(http.server.ThreadingHTTPServer):
+    request_queue_size = 128  # the page asks for dozens of files at once; the default of 5 turns some away
+
+
 if __name__ == "__main__":
     handler = functools.partial(Handler, directory=SRC)
-    with http.server.ThreadingHTTPServer(("127.0.0.1", PORT), handler) as httpd:
+    with Server(("127.0.0.1", PORT), handler) as httpd:
         print(f"Deathwatch Lettering Tool: http://localhost:{PORT}  (Ctrl+C to stop)")
         httpd.serve_forever()
