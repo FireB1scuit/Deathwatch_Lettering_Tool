@@ -90,10 +90,34 @@ export class MainModel {
 
   // Flood fill over neighbouring faces. edgeDeg limits the bend between two
   // neighbours, totalDeg the deviation from the face that was clicked.
+  // A rounded edge is made of many small bends, so where the surface turns the
+  // bend is measured over a short distance instead of over one step.
   bucketTris(seed, edgeDeg, totalDeg) {
     const { faceN, adj } = this;
     const cosE = Math.cos(edgeDeg * Math.PI / 180), cosT = Math.cos(Math.min(180, totalDeg) * Math.PI / 180);
     const sx = faceN[seed * 3], sy = faceN[seed * 3 + 1], sz = faceN[seed * 3 + 2];
+    const cosTurn = Math.cos(1.5 * Math.PI / 180), r2 = (this.diag / 120) ** 2;
+    const { cent } = this;
+    const mark = new Int32Array(this.T);
+    let stamp = 0;
+    const roundedEdge = (t) => {
+      const near = [t];
+      mark[t] = ++stamp;
+      for (let i = 0; i < near.length; i++) {
+        const a = near[i];
+        for (let e = 0; e < 3; e++) {
+          const nb = adj[a * 3 + e];
+          if (nb < 0 || mark[nb] === stamp) continue;
+          const nx = faceN[nb * 3], ny = faceN[nb * 3 + 1], nz = faceN[nb * 3 + 2];
+          if (nx * faceN[a * 3] + ny * faceN[a * 3 + 1] + nz * faceN[a * 3 + 2] < cosE - 1e-6) continue; // the far side of a sharp edge
+          mark[nb] = stamp;
+          if ((cent[nb * 3] - cent[t * 3]) ** 2 + (cent[nb * 3 + 1] - cent[t * 3 + 1]) ** 2 + (cent[nb * 3 + 2] - cent[t * 3 + 2]) ** 2 > r2) continue;
+          if (nx * faceN[t * 3] + ny * faceN[t * 3 + 1] + nz * faceN[t * 3 + 2] < cosE - 1e-6) return true;
+          near.push(nb);
+        }
+      }
+      return false;
+    };
     const seen = new Uint8Array(this.T);
     seen[seed] = 1;
     const out = [seed];
@@ -104,8 +128,10 @@ export class MainModel {
         const nb = adj[t * 3 + e];
         if (nb < 0 || seen[nb]) continue;
         const nx = faceN[nb * 3], ny = faceN[nb * 3 + 1], nz = faceN[nb * 3 + 2];
-        if (nx * tx + ny * ty + nz * tz < cosE - 1e-6) continue;
+        const step = nx * tx + ny * ty + nz * tz;
+        if (step < cosE - 1e-6) continue;
         if (nx * sx + ny * sy + nz * sz < cosT - 1e-6) continue;
+        if (step < cosTurn && roundedEdge(nb)) continue;
         seen[nb] = 1;
         out.push(nb);
       }
