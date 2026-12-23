@@ -30,23 +30,25 @@ The live site is <https://fireb1scuit.github.io/Deathwatch_Lettering_Tool/>. Eve
 
 This needs one setting, once: in the repository open **Settings → Pages** and set **Source** to **GitHub Actions**. If the workflow fails with "GitHub Pages is switched off", that setting is missing: change it, then choose **Re-run failed jobs** on the Actions tab.
 
-Test on localhost first and keep unfinished work on a branch, because a push to `main` goes live.
+Work happens on the `dev` branch. Test on localhost before merging it into `main`, because a push to `main` goes live.
 
 All paths are relative, and every library and font is vendored in `src/vendor` and `src/fonts`, so the site has no outside dependencies.
 
 ## Using it
 
-- **Start**: drop an STL or 3MF onto the page, or pick a test model. Dropping a new model (or a saved project) later asks before replacing the current scene.
+- **Start**: drop an STL or 3MF onto the page, or pick the Tacticus shoulder pad or the flat plate. Dropping a new model (or a saved project) later asks before replacing the current scene.
+- **Layout**: the silver side lists the model, the lettering and the symbols, and its headings switch between the three modes. The options of whatever is selected are on the right. Drag the edge of either side to resize it.
 - **View**: left-drag orbits, right-drag pans, wheel zooms. While a paint tool is active, drag on empty space or hold Alt to orbit.
-- **Lettering mode**
-  - *Region*: paint an area with the brush (round, square, triangle, single face), the bucket (flood fill limited by angle) or the lasso. Shift erases. Press **Auto-fill** to fill it with litany words, or **Edit text** to type your own and set bold, italic or strike-through on the selected part.
+- **Lettering**
+  - *Region*: paint an area with the brush (round, square, triangle, single face), the bucket (flood fill limited by angle) or the lasso. Shift erases. Press **Fill region** to fill it with litany words and **Shuffle the words** for a different set, or **Edit text** to type your own and set bold, italic or strike-through on the selected part.
   - *Text line*: click a point on the model and one line of text is placed there.
+  - Letters keep clear of symbols: they are laid out again whenever a symbol is placed, moved or deleted. Set the distance with **Gap to symbols** under Spacing, or turn off **Go round symbols** there.
   - Letter size, spacing, how far the letters stand out and reach in, edge gaps, rotation and alignment are typed in on the right.
-- **Symbols mode**: pick one of 47 Inquisition and Deathwatch symbols, a plain shape, or your own STL, 3MF or SVG, then click on the model.
+- **Symbols**: pick one of 47 Inquisition and Deathwatch symbols, a plain shape, or your own STL, 3MF or SVG, then click on the model.
   - Drag a symbol to slide it over the surface; it follows the curve and stays upright. Pull its gold corner to size and turn it. Blue middle lines show while you drag, and the symbol settles on them and on every 45° (hold Alt to stop that).
   - *Swap* changes the artwork and keeps the place, size and turn. *Centre*, *Straighten*, *Mirror* and *Duplicate* do what they say.
   - Size, turn and height can be typed in, and the *Move*, *Rotate* and *Scale* handles are still there for exact work. Turn off **Warp to the surface** for a rigid symbol, or bend it by hand.
-- **Main object mode**: rotate the model with the wheels or exact angles, or use **Lay on face** to put a side on the ground. The model always stays centred.
+- **Model**: rotate the model with the wheels or exact angles, or use **Lay on face** to put a side on the ground. The model always stays centred.
 - **Export** (top right): a 3MF with the model, each lettering item and each symbol as separate parts of one object, or a single STL.
 - **Save project**: a `.3mf` that opens in Bambu Studio as an assembly and can be dropped back into this tool to keep working.
 - **Esc** steps back (closes the text editor, drops the tool, deselects). **Delete** removes the selected item.
@@ -69,12 +71,14 @@ Rockwell cannot be shipped with the tool for licence reasons, so the default is 
 | `src/js/model.js`, `src/js/meshprep.js` | Working mesh: welding, subdivision, adjacency, painting |
 | `src/js/unfold.js` | Flattens a patch of surface and maps flat shapes back onto it |
 | `src/js/text.js`, `src/js/lettering.js` | Fonts, glyph meshes, line layout, letter solids |
+| `src/js/obstacles.js` | Works out where symbols are, so letters stay clear of them |
 | `src/js/symbols.js` | Symbol library and shapes, bending and surface warp |
 | `src/js/symboldrag.js` | Dragging, sizing and turning symbols on the model, middle lines, placing preview |
 | `src/assets/symbols.json` | The symbol library, made by `tools/symbols` |
+| `src/assets/start-pad.webp` | Picture on the start page, a pad made with this tool |
 | `src/js/io.js` | STL and 3MF reading and writing |
 
-Third-party code: [three.js](https://threejs.org) (MIT), [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh) (MIT), [opentype.js](https://opentype.js.org) (MIT). Fonts: Rokkitt, Cinzel and Roboto Condensed (see the licence files in `src/fonts`).
+Third-party code: [three.js](https://threejs.org) (MIT), [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh) (MIT), [opentype.js](https://opentype.js.org) (MIT). Fonts: Rokkitt, Cinzel and Roboto Condensed for lettering, Barlow and UnifrakturCook for the interface (see the licence files in `src/fonts`).
 
 Symbols:
 

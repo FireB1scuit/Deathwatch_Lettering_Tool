@@ -9,16 +9,16 @@ import { defaultTextSettings, generateRegion, generateLine, autoFillRegion } fro
 import { BUILTIN_SYMBOLS, loadSymbolLibrary, symbolLibrary, symbolName, symbolSvg, symbolBase, mirrorBase, baseFromSoup, baseFromSvg, symbolTurn, setSymbolTurn, rebuildSymbol } from './symbols.js';
 import { SymbolDrag } from './symboldrag.js';
 import { parseSTL, read3MF, write3MF, writeSTL, download, bytes, u8 } from './io.js';
-import { PRESETS } from './presets.js';
+import { PRESETS, LITANY } from './presets.js';
 import { flatPlate } from './testmodels.js';
-import { el, section, row, note, button, num, xyz, check, select as selectBox, toolbar, round, pickFile } from './ui.js';
+import { el, section, fold, row, note, button, num, xyz, check, select as selectBox, toolbar, round, pickFile } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('gl');
 const app = $('app');
 const vp = new Viewport(canvas);
 
-const SEL_COLOUR = [226, 78, 62], OTHER_COLOUR = [118, 160, 180];
+const SEL_COLOUR = [150, 44, 42], OTHER_COLOUR = [120, 134, 152];
 const MAX_TRIS = 700000;
 
 const S = {
@@ -145,9 +145,16 @@ async function loadSoup(soup, name, turned = false) {
     vp.frame(S.model.diag);
     applyDefaults();
     S.mode = 'lettering';
-    $('start').hidden = true;
+    leaveStart();
     refreshAll();
   });
+}
+
+function leaveStart() {
+  const start = $('start');
+  if (start.hidden || start.classList.contains('leaving')) return;
+  start.classList.add('leaving');
+  setTimeout(() => { start.hidden = true; }, 600);
 }
 
 function remesh(detail) {
@@ -225,7 +232,7 @@ function newSymbolScale(def) {
 }
 
 function makeSymbol(def, position, quaternion, scale = null) {
-  const mesh = new THREE.Mesh(new THREE.BufferGeometry(), vp.materials.addon);
+  const mesh = new THREE.Mesh(new THREE.BufferGeometry(), vp.materials.addonSmooth);
   mesh.castShadow = true;
   mesh.position.copy(position);
   mesh.quaternion.copy(quaternion);
@@ -266,7 +273,7 @@ function syncSymbolHandles() {
   else if (!symDrag.ghost || symDrag.ghost.def !== def) {
     const g = makeSymbol(def, new THREE.Vector3(), new THREE.Quaternion());
     g.def = def;
-    g.mesh.material = vp.materials.ghost;
+    g.mesh.material = vp.materials.ghostSmooth;
     symDrag.setGhost(g);
   }
   const o = selected();
@@ -388,13 +395,13 @@ function generateAll() {
 }
 
 function infoText(o) {
-  if (o.type === 'region' && !S.model.countRegion(o.rid)) return 'Nothing painted yet. Pick a tool above and draw on the model.';
-  if (!o.generated || !o.info) return o.type === 'line' && !o.point ? 'Click on the model to place the point.' : 'Not generated yet.';
+  if (o.type === 'region' && !S.model.countRegion(o.rid)) return 'Paint the area on the model first.';
+  if (!o.generated || !o.info) return o.type === 'line' && !o.point ? 'Click on the model to place the point.' : 'Ready to fill.';
   const i = o.info;
-  let t = `${i.placed} of ${i.total} characters placed`;
-  if (o.type === 'region') t += ` · ${i.lines.length} lines · room for about ${i.capacity}`;
-  if (i.total > i.placed) t += ` · ${i.total - i.placed} did not fit`;
-  if (o.stale) t += ' · out of date, press Generate';
+  const lost = i.total - i.placed;
+  let t = lost > 0 ? `${i.placed} of ${i.total} letters placed, ${lost} did not fit` : `${i.placed} letters placed`;
+  if (o.type === 'region' && i.lines.length) t += ` on ${i.lines.length} line${i.lines.length > 1 ? 's' : ''}`;
+  if (o.stale) t += '. The settings have changed since.';
   return t;
 }
 
@@ -404,6 +411,9 @@ function updateInfo(o) {
     node.textContent = infoText(o);
     node.classList.toggle('warn', !!(o.stale || (o.info && o.info.total > o.info.placed)));
   }
+  const words = $('text-preview');
+  if (words && o.id === S.sel) showPreview(words, o);
+  if (o.id === S.sel) refreshFoot();
   const fit = $('editor-fit');
   if (fit && o.id === S.sel) renderEditorFit(fit, o);
 }
@@ -445,7 +455,6 @@ function refreshAll() {
   refreshList();
   refreshProps();
   refreshHint();
-  for (const b of $('modebar').children) b.classList.toggle('on', b.dataset.mode === S.mode);
   brushCursor.visible = false;
   vp.dirty();
 }
@@ -466,7 +475,8 @@ function refreshMaterials() {
     if (o.marker) o.marker.visible = S.mode === 'lettering';
     if (!o.mesh) continue;
     const sel = o.id === S.sel;
-    o.mesh.material = sel ? vp.materials.selected : (o.type === 'symbol' && S.mode === 'symbol' ? vp.materials.hint : vp.materials.addon);
+    const look = sel ? 'selected' : o.type === 'symbol' && S.mode === 'symbol' ? 'hint' : 'addon';
+    o.mesh.material = vp.materials[o.type === 'symbol' ? look + 'Smooth' : look];
   }
 }
 
@@ -517,7 +527,7 @@ function refreshHint() {
       t = S.tool === 'brush' ? 'Drag on the model to paint the region. Shift = erase. Alt-drag or drag empty space to orbit.'
         : S.tool === 'bucket' ? 'Click a face to flood-fill connected flat faces. Shift = erase.'
           : S.tool === 'lasso' ? 'Drag a loop around the area to fill. Shift = erase. Alt-drag to orbit.'
-            : 'Pick a paint tool, or press Generate to fill the region with letters.';
+            : o.generated ? 'Pick a paint tool to change the area. The letters follow.' : 'Pick a paint tool, or press Fill region to add the letters.';
     } else if (o && o.type === 'line') t = S.tool === 'point' ? 'Click on the model to set where the text line goes.' : 'Edit the text and its settings on the right.';
     else t = 'Add a region or a text line, or click an existing one. Esc steps back.';
   } else if (S.mode === 'symbol') {
@@ -528,32 +538,43 @@ function refreshHint() {
 
 // ------------------------------------------------------------ left list
 
+const ICONS = {
+  region: '<svg viewBox="0 0 18 18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" d="M2.5 2.500h13v13h-13zM5 6.500h8M5 9h8M5 11.500h5"/></svg>',
+  line: '<svg viewBox="0 0 18 18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M4 7V4.500h10V7M9 4.500v9M7 13.500h4"/></svg>',
+  symbol: '<svg viewBox="0 0 18 18" aria-hidden="true"><path fill="currentColor" d="M9 2l7 7-7 7-7-7z"/></svg>',
+};
+
+// The scene, in the same three parts as the three modes: each heading switches to its mode.
 function refreshList() {
-  const list = $('scene-list');
   const item = (o) => el('div', {
-    class: 'item' + (o.id === S.sel ? ' on' : ''),
+    class: 'item' + (o.id === S.sel ? ' on' : ''), role: 'button', tabIndex: 0,
     onclick: () => select(o),
+    onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) select(o); },
     ondblclick: () => { const n = prompt('Name', o.name); if (n) { o.name = n; refreshAll(); } },
     title: 'Click to select, double-click to rename',
   },
-  el('span', { class: 'ico' }, o.type === 'region' ? '▦' : o.type === 'line' ? 'T' : symbolIcon(o.shape) || '◆'),
+  el('span', { class: 'ico', html: (o.type === 'symbol' && symbolSvg(o.shape)) || ICONS[o.type] }),
   el('span', { class: 'name' }, o.name),
-  o.stale && el('span', { class: 'stale', title: 'Out of date' }, '●'),
-  el('button', { class: 'x', title: 'Delete', onclick: (e) => { e.stopPropagation(); removeObject(o); } }, '×'));
-  const head = (title, ...btns) => el('div', { class: 'group' }, el('span', {}, title), ...btns);
-  const letters = S.objects.filter(isLettering), symbols = S.objects.filter((o) => o.type === 'symbol');
-  list.replaceChildren(...[
-    el('div', { class: 'item main' + (S.mode === 'object' ? ' on' : ''), onclick: () => setMode('object') },
-      el('span', { class: 'ico' }, '⬢'), el('span', { class: 'name' }, S.name)),
-    head('Lettering',
-      el('button', { class: 'mini', title: 'New region', onclick: () => addRegion() }, '+ region'),
-      el('button', { class: 'mini', title: 'New text line', onclick: () => addLine() }, '+ line')),
-    ...letters.map(item),
-    !letters.length && el('div', { class: 'empty' }, 'No lettering yet'),
-    head('Symbols', el('button', { class: 'mini', title: 'Add a symbol', onclick: () => setMode('symbol') }, '+ symbol')),
-    ...symbols.map(item),
-    !symbols.length && el('div', { class: 'empty' }, 'No symbols yet'),
-  ].filter(Boolean));
+  o.stale && el('span', { class: 'stale', title: 'The letters do not match the settings yet' }, 'outdated'),
+  el('button', { type: 'button', class: 'x', title: 'Delete', 'aria-label': 'Delete ' + o.name, onclick: (e) => { e.stopPropagation(); removeObject(o); } }, '×'));
+  const group = (mode, title, adds, list, empty) => el('section', { class: 'group' + (S.mode === mode ? ' on' : '') },
+    el('button', { type: 'button', class: 'mode', 'data-mode': mode, 'aria-pressed': String(S.mode === mode), onclick: () => setMode(mode) }, title),
+    adds && el('div', { class: 'adds' }, ...adds),
+    ...list, !list.length && empty && el('div', { class: 'empty' }, empty));
+  const add = (text, title, fn) => el('button', { type: 'button', class: 'mini', title, onclick: fn }, text);
+  $('scene-list').replaceChildren(
+    group('object', 'Model', null, [el('div', { class: 'item', onclick: () => setMode('object'), title: 'Turn the model or lay it on a face' },
+      el('span', { class: 'ico', html: '<svg viewBox="0 0 18 18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" d="M2.500 14.500C2.500 7 5 2.500 9 2.500s6.500 4.500 6.500 12zM2.500 12h13"/></svg>' }), el('span', { class: 'name' }, S.name.replace(/_/g, ' ')))]),
+    group('lettering', 'Lettering', [add('+ Region', 'Paint an area to fill with lines of letters', () => addRegion()), add('+ Text line', 'Put one line of text on a point', () => addLine())], S.objects.filter(isLettering).map(item), 'Nothing yet. Add a region to paint one.'),
+    group('symbol', 'Symbols', [add('+ Symbol', 'Choose a symbol to add', () => { S.sel = null; setMode('symbol'); })], allSymbols().map(item), 'Nothing yet.'));
+}
+
+// ------------------------------------------------------------ silver arm
+
+// Litany words for the engraving on the silver, without the longest ones.
+for (const [i, node] of document.querySelectorAll('.litany').entries()) {
+  const words = LITANY.filter((w) => w.length < 11);
+  node.textContent = Array.from({ length: 160 }, (_, k) => words[(k * 11 + i * 5 + Math.floor(k / words.length) * 3) % words.length]).join(' ');
 }
 
 // ------------------------------------------------------------ right panel
@@ -561,7 +582,7 @@ function refreshList() {
 function refreshProps() {
   const o = selected();
   let title = 'Options', body;
-  if (S.editor && isLettering(o)) { title = 'Text of ' + o.name; body = editorPanel(o); }
+  if (S.editor && isLettering(o)) { title = o.name; body = editorPanel(o); }
   else if (S.mode === 'lettering') {
     if (o && o.type === 'region') { title = o.name; body = regionPanel(o); }
     else if (o && o.type === 'line') { title = o.name; body = linePanel(o); }
@@ -572,19 +593,39 @@ function refreshProps() {
   } else { title = 'Main object'; body = objectPanel(); }
   $('props-title').textContent = title;
   $('props').replaceChildren(...body.flat().filter(Boolean));
+  refreshFoot();
+}
+
+// The one thing to do next stays in reach under the options.
+function refreshFoot() {
+  const o = selected();
+  let kids = [];
+  if (S.mode === 'lettering' && isLettering(o)) {
+    const run = () => { safeGenerate(o); refreshList(); updateInfo(o); };
+    const over = !!(o.stale || (o.info && o.info.total > o.info.placed));
+    kids = [
+      el('p', { class: 'info' + (over ? ' warn' : ''), id: 'gen-info' }, infoText(o)),
+      o.type === 'region' && !o.generated && S.model.countRegion(o.rid) > 0 && button(o.chars.length ? 'Generate letters' : 'Fill region', run, 'wide primary'),
+      o.type === 'line' && !o.generated && o.point && button('Generate letters', run, 'wide primary'),
+      o.generated && o.stale && button('Update letters', run, 'wide primary'),
+      o.generated && !o.stale && o.filled && !S.editor && button('Shuffle the words', () => { o.filled = newFill(); run(); }, 'wide', 'Fills the region with other words from the preset'),
+    ];
+  } else if (S.mode === 'lettering' && S.objects.some(isLettering)) kids = [button('Generate all', () => generateAll(), 'wide', 'Lays out every region and text line again')];
+  $('props-foot').replaceChildren(...kids.filter(Boolean));
 }
 
 function letteringHome() {
   return [
-    section('Add lettering',
-      button('+ New region', () => addRegion(), 'wide primary'),
-      note('A region is an area you paint on the model. It is filled with lines of letters.'),
-      button('+ New text line', () => addLine(), 'wide'),
-      note('A text line is a single point on the model with one line of text.')),
-    section('All lettering', button('Generate all', () => generateAll(), 'wide'),
-      check('Update letters while editing', S.autoUpdate, (v) => { S.autoUpdate = v; })),
+    section(null,
+      button('Add a region', () => addRegion(), 'wide primary'),
+      note('Paint an area on the model. It fills up with lines of letters.'),
+      button('Add a text line', () => addLine(), 'wide'),
+      note('One line of text, placed on a point you click.')),
+    section(null, autoUpdateRow()),
   ];
 }
+
+const autoUpdateRow = () => check('Update letters while editing', S.autoUpdate, (v) => { S.autoUpdate = v; });
 
 function fontRows(o) {
   const s = o.settings;
@@ -636,20 +677,17 @@ function letterRows(o) {
   ];
 }
 
-function generateRows(o) {
-  return section('Generate',
-    button('Generate letters', () => { safeGenerate(o); refreshList(); updateInfo(o); }, 'wide primary'),
-    button('Generate all', () => generateAll(), 'wide', 'Regenerates every region and text line'),
-    check('Update letters while editing', S.autoUpdate, (v) => { S.autoUpdate = v; }),
-    el('p', { class: 'info', id: 'gen-info' }, infoText(o)));
+function showPreview(node, o) {
+  const text = charsToString(o.chars).replace(/\n/g, ' ⏎ ');
+  node.textContent = text || 'No text yet';
+  node.classList.toggle('none', !text);
 }
 
 function textRows(o) {
-  const preview = charsToString(o.chars).replace(/\n/g, ' ⏎ ');
-  return [
-    el('div', { class: 'preview', onclick: () => { S.editor = true; refreshProps(); } }, preview || 'No text yet'),
-    button('Edit text…', () => { S.editor = true; refreshProps(); }, 'wide', 'Type the text and set bold, italic or strike-through'),
-  ];
+  const open = () => { S.editor = true; refreshProps(); };
+  const preview = el('button', { type: 'button', class: 'preview', id: 'text-preview', title: 'Edit the text', onclick: open });
+  showPreview(preview, o);
+  return [preview, button('Edit text', open, 'wide', 'Type the text and set bold, italic or strike-through')];
 }
 
 function avoidRows(o) {
@@ -664,8 +702,9 @@ function regionPanel(o) {
   const s = o.settings;
   const set = (k) => (v) => { s[k] = v; changed(o); };
   const setTool = (t) => { S.tool = t; refreshProps(); refreshHint(); brushCursor.visible = false; vp.dirty(); };
+  const refill = () => { if (!o.filled) return; Object.assign(o.filled, { preset: S.preset, b: S.autoBold }); changed(o); };
   return [
-    section('Paint the region',
+    section('Area',
       toolbar([{ id: 'brush', label: 'Brush' }, { id: 'bucket', label: 'Bucket' }, { id: 'lasso', label: 'Lasso' }], S.tool, setTool),
       S.tool === 'brush' && toolbar([
         { id: 'round', label: '●', title: 'Round brush', sticky: true }, { id: 'square', label: '■', title: 'Square brush', sticky: true },
@@ -675,37 +714,38 @@ function regionPanel(o) {
       S.tool === 'bucket' && num('Max edge angle', S.bucket.edge, (v) => { S.bucket.edge = v; }, { min: 0, max: 180, step: 1, unit: '°', title: 'Largest bend allowed between two neighbouring faces' }),
       S.tool === 'bucket' && num('Max curve', S.bucket.total, (v) => { S.bucket.total = v; }, { min: 0, max: 180, step: 1, unit: '°', title: 'Largest turn away from the face you click' }),
       S.tool && check('Erase instead of paint', S.brush.erase, (v) => { S.brush.erase = v; }),
-      button('Clear painted area', () => {
+      button('Clear area', () => {
         const tris = [];
         for (let t = 0; t < S.model.T; t++) if (S.model.triRegion[t] === o.rid) tris.push(t);
         S.model.assign(tris, 0);
-        o.stale = o.generated;
         refreshColours();
+        if (o.generated) safeGenerate(o);
         updateInfo(o);
       }, 'wide')),
     section('Text',
-      selectBox('Preset', PRESETS.map((p) => ({ value: p.id, label: p.name })), S.preset, (v) => { S.preset = v; }),
-      check('Auto-fill in bold', S.autoBold, (v) => { S.autoBold = v; }),
-      button('Auto-fill region', () => {
+      selectBox('Words', PRESETS.map((p) => ({ value: p.id, label: p.name })), S.preset, (v) => { S.preset = v; refill(); }),
+      check('Bold', S.autoBold, (v) => { S.autoBold = v; refill(); }),
+      ...textRows(o),
+      o.chars.length > 0 && !o.filled && button('Replace with preset words', () => {
         if (!S.model.countRegion(o.rid)) { toast('Paint the region first.'); return; }
         o.filled = newFill();
         safeGenerate(o);
         refreshList();
         refreshProps();
-      }, 'wide', 'Fills the region with as many preset words as fit'),
-      ...textRows(o)),
-    section('Letters', ...fontRows(o), ...letterRows(o)),
-    section('Layout in the region',
-      num('Edge gap, sides', s.mSide, set('mSide'), { min: 0, unit: 'mm', step: 0.01 }),
-      num('Edge gap, top', s.mTop, set('mTop'), { min: 0, unit: 'mm', step: 0.01 }),
-      num('Edge gap, bottom', s.mBottom, set('mBottom'), { min: 0, unit: 'mm', step: 0.01 }),
-      ...avoidRows(o),
-      num('Rotation', s.angle, set('angle'), { step: 1, unit: '°', title: 'Turns the lines of text on the surface' }),
+      }, 'wide', 'Fills the region with as many preset words as fit')),
+    fold('Letters', true, ...fontRows(o), ...letterRows(o)),
+    fold('Layout', false,
       selectBox('Align', [{ value: 'justify', label: 'Fill the line' }, { value: 'left', label: 'Left' }, { value: 'center', label: 'Centre' }, { value: 'right', label: 'Right' }], s.align, set('align')),
-      check('Horizontal + surround', s.level, set('level'), 'Keeps the lines of text level and wraps them around the model instead of letting them bend with the surface'),
-      check('Break words at the edge', s.breakWords, set('breakWords')),
-      num('Mesh detail', s.detail, set('detail'), { min: 0, unit: 'mm', step: 0.01, title: 'Largest triangle edge in the letters. 0 = automatic.' })),
-    generateRows(o),
+      num('Rotation', s.angle, set('angle'), { step: 1, unit: '°', title: 'Turns the lines of text on the surface' }),
+      check('Keep lines level', s.level, set('level'), 'Keeps the lines of text level and wraps them around the model instead of letting them bend with the surface'),
+      check('Break words at the edge', s.breakWords, set('breakWords'))),
+    fold('Spacing', false,
+      ...avoidRows(o),
+      num('Gap at the sides', s.mSide, set('mSide'), { min: 0, unit: 'mm', step: 0.01 }),
+      num('Gap at the top', s.mTop, set('mTop'), { min: 0, unit: 'mm', step: 0.01 }),
+      num('Gap at the bottom', s.mBottom, set('mBottom'), { min: 0, unit: 'mm', step: 0.01 }),
+      num('Mesh detail', s.detail, set('detail'), { min: 0, unit: 'mm', step: 0.01, title: 'Largest triangle edge in the letters. 0 = automatic.' }),
+      autoUpdateRow()),
     section(null, button('Delete region', () => removeObject(o), 'wide danger')),
   ];
 }
@@ -718,14 +758,15 @@ function linePanel(o) {
       toolbar([{ id: 'point', label: o.point ? 'Move the point' : 'Place the point' }], S.tool, (t) => { S.tool = t; refreshProps(); refreshHint(); }),
       note(o.point ? 'The text is anchored at the gold dot.' : 'Click on the model to place the text.')),
     section('Text', ...textRows(o)),
-    section('Letters', ...fontRows(o), ...letterRows(o)),
-    section('Layout',
-      num('Rotation', s.angle, set('angle'), { step: 1, unit: '°' }),
-      ...avoidRows(o),
-      check('Horizontal + surround', s.level, set('level'), 'Keeps the lines of text level and wraps them around the model instead of letting them bend with the surface'),
+    fold('Letters', true, ...fontRows(o), ...letterRows(o)),
+    fold('Layout', false,
       selectBox('Align', [{ value: 'left', label: 'Starts at the point' }, { value: 'center', label: 'Centred on the point' }, { value: 'right', label: 'Ends at the point' }], s.align, set('align')),
-      num('Mesh detail', s.detail, set('detail'), { min: 0, unit: 'mm', step: 0.01, title: 'Largest triangle edge in the letters. 0 = automatic.' })),
-    generateRows(o),
+      num('Rotation', s.angle, set('angle'), { step: 1, unit: '°' }),
+      check('Keep lines level', s.level, set('level'), 'Keeps the lines of text level and wraps them around the model instead of letting them bend with the surface')),
+    fold('Spacing', false,
+      ...avoidRows(o),
+      num('Mesh detail', s.detail, set('detail'), { min: 0, unit: 'mm', step: 0.01, title: 'Largest triangle edge in the letters. 0 = automatic.' }),
+      autoUpdateRow()),
     section(null, button('Delete text line', () => removeObject(o), 'wide danger')),
   ];
 }
@@ -764,7 +805,7 @@ function editorPanel(o) {
   renderEditorFit(fit, o);
   setTimeout(() => box.focus(), 0);
   return [
-    section(null, button('← Back', () => { S.editor = false; refreshProps(); }, 'wide')),
+    section(null, button('Back', () => { S.editor = false; refreshProps(); }, 'wide')),
     section('Text',
       el('div', { class: 'tools' },
         fmt('B', 'bold', 'Bold (Ctrl+B)', 'f-b'), fmt('I', 'italic', 'Italic (Ctrl+I)', 'f-i'), fmt('S', 'strikeThrough', 'Strike-through', 'f-s'),
@@ -818,7 +859,7 @@ function symbolHome() {
 function symbolPanel(o) {
   if (S.swapping) {
     return [
-      section(null, button('← Back', () => { S.swapping = false; refreshProps(); }, 'wide'), note('The new symbol keeps the place, size and turn of the old one.')),
+      section(null, button('Back', () => { S.swapping = false; refreshProps(); }, 'wide'), note('The new symbol keeps the place, size and turn of the old one.')),
       ...symbolPicker(o.shape, (def) => { swapSymbol(o, def); S.swapping = false; refreshAll(); }),
     ];
   }
@@ -860,10 +901,10 @@ function symbolPanel(o) {
         update();
       }, { unit: 'mm', min: 0.001 }),
       S.symTool !== 'drag' && check('Keep proportions', S.uniform, (v) => { S.uniform = v; })),
-    section('Fit to the surface',
+    fold('Fit to the surface', true,
       check('Warp to the surface', o.warped, (v) => { o.warped = v; rebuild(); }, 'Bends the symbol so it follows the model underneath it'),
       button('Snap onto the surface', () => { symDrag.settle(o); update(); }, 'wide', 'Moves the symbol to the nearest point on the model and lays it flat')),
-    section('Manual warp',
+    fold('Bend by hand', false,
       num('Bend across', o.bendX, (v) => { o.bendX = v; rebuild(); }, { step: 1, min: -350, max: 350, unit: '°', title: 'Curls the symbol left-to-right. Negative bends the other way.' }),
       num('Bend up-down', o.bendY, (v) => { o.bendY = v; rebuild(); }, { step: 1, min: -350, max: 350, unit: '°' }),
       note('Use these when you want a curve the surface does not give you.')),
@@ -1133,14 +1174,14 @@ window.addEventListener('pointerup', (ev) => {
     }
     stroke = lasso = null;
     const o = selected();
-    if (o) updateInfo(o);
+    if (o) { updateInfo(o); if (o.stale && S.autoUpdate) changed(o); }
     refreshList();
     return;
   }
   if (!d || !S.model || d.button !== 0 || ev.target !== canvas) return;
   if (d.used) {
     const o = selected();
-    if (o) { updateInfo(o); refreshList(); }
+    if (o) { updateInfo(o); refreshList(); if (o.stale && S.autoUpdate) changed(o); }
     return;
   }
   if (Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 4) return;
@@ -1194,6 +1235,7 @@ function handleClick(ev) {
 window.addEventListener('keydown', (ev) => {
   if (!S.model || !$('modal').hidden) return;
   const typing = /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName) || ev.target.isContentEditable;
+  if (ev.key === 'Escape' && !$('export-menu').hidden) { $('export-menu').hidden = true; return; }
   if (ev.key === 'Escape') {
     if (typing && !S.editor) { ev.target.blur(); return; }
     if (S.editor) { S.editor = false; refreshProps(); }
@@ -1217,7 +1259,7 @@ function collectParts() {
     if (isLettering(o) && o.geo) parts.push({ name: o.name, pos: o.geo.pos, idx: o.geo.idx });
     if (o.type === 'symbol') {
       o.mesh.updateMatrix();
-      const src = o.mesh.geometry.getAttribute('position').array;
+      const src = o.local;
       const pos = new Float32Array(src.length);
       for (let i = 0; i < src.length; i += 3) {
         v.set(src[i], src[i + 1], src[i + 2]).applyMatrix4(o.mesh.matrix);
@@ -1336,7 +1378,7 @@ async function loadProject(project) {
     symbolState = symbolsNow();
     S.nextId = Math.max(json.nextId || 1, ...S.objects.map((o) => o.id + 1));
     S.mode = 'lettering';
-    $('start').hidden = true;
+    leaveStart();
     refreshAll();
   });
 }
@@ -1399,7 +1441,6 @@ for (const b of document.querySelectorAll('[data-test]')) {
     }
   });
 }
-for (const b of $('modebar').children) b.addEventListener('click', () => setMode(b.dataset.mode));
 
 const toggle = (id, fn) => $(id).addEventListener('click', () => { fn($(id).classList.toggle('on')); });
 toggle('vis-wire', (on) => vp.setWireframe(on));
@@ -1411,17 +1452,15 @@ window.addEventListener('click', () => { $('export-menu').hidden = true; });
 for (const b of $('export-menu').children) b.addEventListener('click', () => exportModel(b.dataset.fmt));
 $('btn-save').addEventListener('click', () => { if (S.model) saveProject(); });
 
-// resizable side panels
+// both sides can be made wider or narrower
 for (const grip of document.querySelectorAll('.grip')) {
   grip.addEventListener('pointerdown', (ev) => {
     ev.preventDefault();
-    const panel = grip.parentElement;
-    const left = panel.id === 'left';
-    const start = { x: ev.clientX, y: ev.clientY, w: panel.offsetWidth, h: panel.offsetHeight };
-    const mode = grip.dataset.grip;
+    const panel = grip.parentElement, left = panel.id === 'left';
+    const start = ev.clientX, was = panel.offsetWidth;
     const move = (e) => {
-      if (mode.includes('x')) panel.style.width = Math.max(150, Math.min(app.clientWidth - 40, start.w + (left ? 1 : -1) * (e.clientX - start.x))) + 'px';
-      if (mode.includes('y')) panel.style.height = Math.max(90, Math.min(app.clientHeight - panel.offsetTop - 6, start.h + e.clientY - start.y)) + 'px';
+      const w = Math.max(190, Math.min(window.innerWidth * 0.4, was + (left ? 1 : -1) * (e.clientX - start)));
+      document.documentElement.style.setProperty(left ? '--arm' : '--side', w + 'px');
     };
     const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
     window.addEventListener('pointermove', move);

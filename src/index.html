@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Deathwatch Lettering Tool</title>
   <meta name="description" content="Paint a region on any miniature and fill it with raised Deathwatch litany lettering and symbols, ready to print.">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect width=%2716%27 height=%2716%27 rx=%273%27 fill=%27%230b0c0e%27/%3E%3Cpath d=%27M3 4h10v2H9v7H7V6H3z%27 fill=%27%23b9bec5%27/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect width=%2716%27 height=%2716%27 rx=%273%27 fill=%27%2310151d%27/%3E%3Cpath d=%27M3 4h10v2H9v7H7V6H3z%27 fill=%27%23b7c0ca%27/%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/style.css">
   <script type="importmap">
   {
@@ -19,69 +19,59 @@
   </script>
 </head>
 <body>
-  <header id="topbar">
-    <span class="logo-ph" title="Logo placeholder">LOGO</span>
-    <h1>Deathwatch Lettering Tool</h1>
-  </header>
-
   <main id="app">
-    <canvas id="gl"></canvas>
-    <svg id="lasso"><polyline points=""/></svg>
-
-    <nav id="modebar">
-      <button type="button" data-mode="lettering" title="Paint regions and place text lines">Lettering</button>
-      <button type="button" data-mode="symbol" title="Add and warp symbols">Symbols</button>
-      <button type="button" data-mode="object" title="Orient the main model">Main object</button>
-    </nav>
-
-    <div id="topright">
-      <div id="visbar">
-        <button type="button" id="vis-wire" title="Wireframe on / off">Wire</button>
-        <button type="button" id="vis-shadow" class="on" title="Shadows on / off">Shadow</button>
-        <button type="button" id="vis-silver" title="Gray / reflective silver">Silver</button>
-      </div>
-      <div id="exportbox">
-        <button type="button" id="btn-export" title="Export the finished model">Export</button>
-        <div id="export-menu" hidden>
-          <button type="button" data-fmt="3mf">3MF &ndash; assembly of parts</button>
-          <button type="button" data-fmt="stl">STL &ndash; single file</button>
-        </div>
-        <button type="button" id="btn-save" title="Save the scene as a .3mf project you can reopen here or import into Bambu Studio">Save project (.3mf)</button>
-      </div>
-    </div>
-
-    <aside id="left" class="panel">
-      <div class="panel-head">Scene</div>
+    <aside id="left" aria-label="Scene">
       <div class="panel-body" id="scene-list"></div>
-      <div class="grip grip-x" data-grip="x"></div>
-      <div class="grip grip-y" data-grip="y"></div>
-      <div class="grip grip-xy" data-grip="xy"></div>
+      <div class="litany" aria-hidden="true"></div>
+      <div class="grip" title="Drag to resize"></div>
     </aside>
 
-    <aside id="right" class="panel">
-      <div class="panel-head" id="props-title">Options</div>
-      <div class="panel-body" id="props"></div>
-      <div class="grip grip-x" data-grip="x"></div>
-      <div class="grip grip-y" data-grip="y"></div>
-      <div class="grip grip-xy" data-grip="xy"></div>
-    </aside>
+    <header id="topbar">
+      <h1><span class="logo-ph" title="Logo placeholder">Logo</span>Deathwatch Lettering</h1>
+      <div id="exportbox">
+        <button type="button" class="btn" id="btn-save" title="Save the scene as a .3mf project you can reopen here or import into Bambu Studio">Save project</button>
+        <button type="button" class="btn silver" id="btn-export" title="Export the finished model">Export</button>
+        <div id="export-menu" hidden>
+          <button type="button" data-fmt="3mf">3MF, as an assembly of parts</button>
+          <button type="button" data-fmt="stl">STL, as a single file</button>
+        </div>
+      </div>
+    </header>
 
-    <div id="hint"></div>
+    <section id="stage" aria-label="Model">
+      <canvas id="gl"></canvas>
+      <svg id="lasso"><polyline points=""/></svg>
+      <div id="visbar">
+        <button type="button" id="vis-wire" title="Show the triangles">Wireframe</button>
+        <button type="button" id="vis-shadow" class="on" title="Shadows on or off">Shadows</button>
+        <button type="button" id="vis-silver" title="Show it in polished silver, like the arm of a Deathwatch marine">Silver</button>
+      </div>
+      <div id="hint"></div>
+    </section>
+
+    <aside id="right" aria-label="Options">
+      <h2 class="panel-head" id="props-title">Options</h2>
+      <div id="props"></div>
+      <div id="props-foot"></div>
+      <div class="grip" title="Drag to resize"></div>
+    </aside>
   </main>
 
-  <div id="start" class="overlay">
-    <div class="card">
-      <div class="logo-ph big" title="Logo placeholder">LOGO</div>
-      <h2>Deathwatch Lettering Tool</h2>
-      <p class="tagline">Suffer not the alien to live &mdash; and suffer no bare shoulder pad either. Paint a region on any model and fill it with raised litany script, or stamp symbols that follow the armour's curve.</p>
+  <div id="start">
+    <div class="start-arm"><div class="litany" aria-hidden="true"></div></div>
+    <img class="start-pad" src="assets/start-pad.webp" alt="A shoulder pad covered in raised litany lettering around a Deathwatch symbol, made with this tool">
+    <div class="start-main">
+      <span class="logo-ph" title="Logo placeholder">Logo</span>
+      <h2>Deathwatch Lettering</h2>
+      <p class="tagline">Cover any shoulder pad in raised litany script and symbols, then download it ready to print.</p>
       <div id="dropzone">
-        <strong>Drop an STL or 3MF here</strong>
-        <span>a model to work on, or a project saved with this tool</span>
-        <button type="button" id="btn-browse" class="btn primary">Choose a file&hellip;</button>
+        <strong>Drop your model here</strong>
+        <span>STL or 3MF, or a project you saved earlier</span>
+        <button type="button" id="btn-browse" class="btn primary">Choose a file</button>
       </div>
-      <p class="or">or start with a test model</p>
+      <p class="or">No model at hand? Try one of these:</p>
       <div class="start-row">
-        <button type="button" class="btn" data-test="pad">Shoulder pad</button>
+        <button type="button" class="btn" data-test="pad">Tacticus shoulder pad</button>
         <button type="button" class="btn" data-test="plate">Flat plate</button>
       </div>
       <p class="fine">Everything runs in your browser. Your models never leave this computer.</p>
@@ -89,15 +79,15 @@
   </div>
 
   <div id="modal" class="overlay" hidden>
-    <div class="card small">
+    <div class="card">
       <h2 id="modal-title"></h2>
       <p id="modal-text"></p>
       <div class="start-row" id="modal-buttons"></div>
     </div>
   </div>
 
-  <div id="busy" class="overlay" hidden><div class="card small"><div class="spinner"></div><p id="busy-text">Working&hellip;</p></div></div>
-  <div id="dropveil" hidden>Drop to load</div>
+  <div id="busy" class="overlay" hidden><div class="card"><div class="spinner"></div><p id="busy-text">Working&hellip;</p></div></div>
+  <div id="dropveil" hidden>Drop to open</div>
   <div id="toast" hidden></div>
 
   <script type="module" src="js/main.js"></script>

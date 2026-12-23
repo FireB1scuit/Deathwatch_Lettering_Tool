@@ -156,6 +156,49 @@ export function setSymbolTurn(sym, up, deg) {
     .multiply(new THREE.Quaternion().setFromAxisAngle(Z, -deg * Math.PI / 180));
 }
 
+// Triangles that face straight up in the flat, unbent symbol.
+const tops = new WeakMap();
+function topFaces(base) {
+  if (!tops.has(base)) {
+    const { pos, idx } = base, top = new Uint8Array(idx.length / 3);
+    for (let t = 0; t < top.length; t++) {
+      const a = idx[t * 3] * 3, b = idx[t * 3 + 1] * 3, c = idx[t * 3 + 2] * 3;
+      const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2], vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      top[t] = nz > 0.98 * Math.hypot(nx, ny, nz) ? 1 : 0;
+    }
+    tops.set(base, top);
+  }
+  return tops.get(base);
+}
+
+// Display geometry with normals: the top reads as one smooth face, the sides stay crisp.
+function shaded(pos, base) {
+  const { idx } = base, top = topFaces(base), T = top.length;
+  const p = new Float32Array(T * 9), n = new Float32Array(T * 9), sum = new Float32Array(pos.length);
+  for (let t = 0; t < T; t++) {
+    const a = idx[t * 3] * 3, b = idx[t * 3 + 1] * 3, c = idx[t * 3 + 2] * 3;
+    const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2], vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    for (let k = 0; k < 3; k++) {
+      const v = idx[t * 3 + k] * 3, o = t * 9 + k * 3;
+      p[o] = pos[v]; p[o + 1] = pos[v + 1]; p[o + 2] = pos[v + 2];
+      n[o] = nx; n[o + 1] = ny; n[o + 2] = nz;
+      if (top[t]) { sum[v] += nx; sum[v + 1] += ny; sum[v + 2] += nz; }
+    }
+  }
+  for (let i = 0; i < T * 3; i++) {
+    const o = i * 3;
+    if (top[(i / 3) | 0]) { const v = idx[i] * 3; n[o] = sum[v]; n[o + 1] = sum[v + 1]; n[o + 2] = sum[v + 2]; }
+    const l = Math.hypot(n[o], n[o + 1], n[o + 2]) || 1;
+    n[o] /= l; n[o + 1] /= l; n[o + 2] /= l;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(p, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(n, 3));
+  return geo;
+}
+
 // Rebuilds the display geometry of a symbol from its base geometry and
 // parameters (sym.embed, bendX, bendY, warped). The mesh transform holds
 // position / rotation / size; vertices are stored relative to it.
@@ -204,9 +247,8 @@ export function rebuildSymbol(sym, model) {
     sym.place(base.pos[k * 3] * sx, base.pos[k * 3 + 1] * sy, z < 1e-5 ? -sym.embed : z * sz, q).applyMatrix4(inv);
     out[k * 3] = q.x; out[k * 3 + 1] = q.y; out[k * 3 + 2] = q.z;
   }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(out, 3));
-  geo.setIndex(new THREE.BufferAttribute(base.idx, 1));
+  sym.local = out; // one entry per base vertex, for the export
+  const geo = shaded(out, base);
   geo.computeBoundingSphere();
   mesh.geometry.dispose();
   mesh.geometry = geo;

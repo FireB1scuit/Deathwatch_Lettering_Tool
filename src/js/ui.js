@@ -19,6 +19,12 @@ export function el(tag, props = {}, ...kids) {
 }
 
 export const section = (title, ...kids) => el('div', { class: 'section' }, title && el('h3', {}, title), ...kids);
+
+// A section that folds away. It stays the way the user left it.
+const folds = new Map();
+export function fold(title, open, ...kids) {
+  return el('details', { class: 'fold', open: folds.get(title) ?? open, ontoggle: (e) => folds.set(title, e.currentTarget.open) }, el('summary', {}, title), ...kids);
+}
 export const row = (label, ...controls) => el('label', { class: 'row' }, el('span', { class: 'lbl' }, label), el('span', { class: 'ctl' }, ...controls));
 export const note = (text) => el('p', { class: 'note' }, text);
 

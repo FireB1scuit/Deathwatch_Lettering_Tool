@@ -8,7 +8,7 @@ import { acceleratedRaycast } from 'three-mesh-bvh';
 
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
-const GRAY = 0xbfc2c6, ADDON = 0xdfe1e4;
+const GRAY = 0xb4bbc4, ADDON = 0xe2e6ea;
 const ROUGH = 0.58, ENV = 0.45; // matt resin look, with enough reflection to show the form
 
 export class Viewport {
@@ -59,10 +59,12 @@ export class Viewport {
     this.materials = {
       main: std({ vertexColors: true, flatShading: false }),
       addon: std({ color: ADDON }), // a touch lighter so letters read against the model
-      hint: std({ color: ADDON, emissive: 0x6b5318, emissiveIntensity: 0.55 }), // selectable
-      selected: std({ color: ADDON, emissive: 0x8a1a14, emissiveIntensity: 0.7 }),
-      ghost: std({ color: ADDON, emissive: 0x6b5318, emissiveIntensity: 0.5, transparent: true, opacity: 0.7 }), // waiting to be placed
+      hint: std({ color: ADDON, emissive: 0x4a3a10, emissiveIntensity: 0.4 }), // selectable
+      selected: std({ color: ADDON, emissive: 0x4a3a10, emissiveIntensity: 0.55 }),
+      ghostSmooth: std({ color: ADDON, emissive: 0x6b5318, emissiveIntensity: 0.5, transparent: true, opacity: 0.7, flatShading: false }), // waiting to be placed
     };
+    // symbols bring their own normals: smooth on top, sharp at the sides
+    for (const k of ['addon', 'hint', 'selected']) { const m = this.materials[k + 'Smooth'] = this.materials[k].clone(); m.flatShading = false; }
 
     this.orbit = new OrbitControls(this.camera, canvas);
     this.orbit.addEventListener('change', () => this.dirty());
@@ -109,7 +111,7 @@ export class Viewport {
     this.diag = diag;
     const g = Math.max(10, Math.pow(10, Math.ceil(Math.log10(diag * 2.5))));
     if (this.grid) { this.scene.remove(this.grid); this.grid.geometry.dispose(); }
-    this.grid = new THREE.GridHelper(g, 20, 0x8a1a14, 0x3a3d42);
+    this.grid = new THREE.GridHelper(g, 20, 0x55637a, 0x323d4e);
     this.grid.rotation.x = Math.PI / 2;
     this.grid.material.transparent = true;
     this.grid.material.opacity = 0.55;
@@ -188,10 +190,10 @@ export class Viewport {
   setSilver(on) {
     for (const m of Object.values(this.materials)) {
       m.metalness = on ? 1 : 0;
-      m.roughness = on ? 0.3 : ROUGH;
-      m.color.set(on ? 0xe6e9ec : (m === this.materials.main ? GRAY : ADDON));
+      m.roughness = on ? 0.36 : ROUGH;
+      m.color.set(on ? (m === this.materials.main ? 0x8d98a6 : 0xd5dbe2) : (m === this.materials.main ? GRAY : ADDON));
     }
-    this.scene.environmentIntensity = on ? 1.15 : ENV;
+    this.scene.environmentIntensity = on ? 0.95 : ENV;
     this.dirty();
   }
 }
