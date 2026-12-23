@@ -16,6 +16,6 @@ Keep every path in `src/` relative. The live site sits in a subfolder (`/Deathwa
 
 The live site is <https://fireb1scuit.github.io/Deathwatch_Lettering_Tool/>. `.github/workflows/deploy.yml` publishes the `src/` folder as the site root on every push to `main`. The repository setting **Settings > Pages > Source** has to be **GitHub Actions**.
 
-- A push to `main` publishes, so `main` only gets finished work. Do everything else on a feature branch, commit in small steps and push the branch regularly.
+- A push to `main` publishes, so `main` only gets finished work. Day-to-day work happens on the `dev` branch: commit in small steps and push it regularly. `dev` is merged into `main` when the user says so.
 - Work is tested on localhost before it is merged into `main`.
 - Do not merge or push to `main` unless the user asks for it.

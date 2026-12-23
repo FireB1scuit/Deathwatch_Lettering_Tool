@@ -4,6 +4,7 @@ import { Patch, surfaceU } from './unfold.js';
 import { sliceLines, slopeTable } from './contour.js';
 import { flowText, flowFree, buildTextSolid, glyph, plainChars } from './text.js';
 import { PRESETS } from './presets.js';
+import { obstaclesFor } from './obstacles.js';
 
 export function defaultTextSettings(diag, font) {
   const r = (x) => Math.max(0.01, Math.round(x * 100) / 100);
@@ -18,6 +19,8 @@ export function defaultTextSettings(diag, font) {
     mSide: r(size * 0.2),
     mTop: r(size * 0.2),
     mBottom: r(size * 0.2),
+    avoid: true, // go round symbols
+    mSymbol: r(size * 0.25), // and stay this far away from them
     angle: 0,
     align: 'justify',
     breakWords: false,
@@ -42,7 +45,7 @@ function keepsShape(patch, u, v, s) {
 }
 
 // Builds the flattened charts and text slots for every island of a region.
-function regionSlots(model, rid, s, up) {
+function regionSlots(model, rid, s, up, symbols) {
   const islands = model.islands(rid);
   // top-most island first
   const height = (isl) => isl.reduce((a, t) => a + model.cent[t * 3] * up.x + model.cent[t * 3 + 1] * up.y + model.cent[t * 3 + 2] * up.z, 0) / isl.length;
@@ -84,7 +87,11 @@ function regionSlots(model, rid, s, up) {
       }
     }
   }
-  return slots;
+  const taken = obstaclesFor(model, symbols, s);
+  if (!taken) return slots;
+  // a symbol cuts a line into the pieces on either side of it
+  return slots.flatMap((sl) => taken.clear(sl.patch, sl.x0, sl.x1, sl.y, s.size)
+    .filter(([a, b]) => b - a >= s.size * 0.5).map(([x0, x1]) => ({ ...sl, x0, x1 })));
 }
 
 // "Up" turned by the rotation setting, so level lines can still be tilted.
@@ -122,9 +129,9 @@ function levelSlots(model, rid, isl, s, up, slots) {
 }
 
 // -> { geo: { pos, idx }, info }
-export function generateRegion(model, region, up) {
+export function generateRegion(model, region, up, symbols = []) {
   const s = resolved(region.settings);
-  const slots = regionSlots(model, region.rid, s, up);
+  const slots = regionSlots(model, region.rid, s, up, symbols);
   const flow = flowText(region.chars, slots, s);
   const geo = buildTextSolid(flow.placed, s, (p) => p.slot.patch);
   const room = slots.reduce((a, sl) => a + sl.x1 - sl.x0, 0);
@@ -136,7 +143,7 @@ export function generateRegion(model, region, up) {
       slots: slots.length,
       capacity: Math.floor(room / unit),
       placed: flow.placed.filter((p) => p.ch !== ' ').length - geo.skipped,
-      total: visible,
+      total: visible - flow.dropped,
       lines: flow.lines,
       skipped: geo.skipped,
     },
@@ -144,10 +151,12 @@ export function generateRegion(model, region, up) {
 }
 
 // Fills the region with preset words, line by line, picking words that fit
-// the space that is left. Returns the text (rich chars).
-export function autoFillRegion(model, region, presetId, style, up) {
+// the space that is left. Returns the text (rich chars). The same seed gives
+// the same choices, so moving a symbol does not shuffle everything.
+export function autoFillRegion(model, region, presetId, style, up, symbols = [], seed = 1) {
+  const random = randomFrom(seed);
   const s = resolved(region.settings);
-  const slots = regionSlots(model, region.rid, s, up);
+  const slots = regionSlots(model, region.rid, s, up, symbols);
   const preset = PRESETS.find((p) => p.id === presetId) || PRESETS[0];
   const words = preset.words;
   const width = (str) => Array.from(str).reduce((a, ch, k) => a + glyph(s.font, ch, style.b, style.i, s.size, s.detail).advance + (k ? s.charSpace : 0), 0);
@@ -160,7 +169,7 @@ export function autoFillRegion(model, region, presetId, style, up) {
     const stream = [];
     for (let k = 0; k < count; k++) {
       const pool = preset.shuffle ? words.filter((w) => !stream.slice(-6).includes(w)) : [words[k % words.length]];
-      stream.push(pool.length ? pool[Math.floor(Math.random() * pool.length)] : words[k % words.length]);
+      stream.push(pool.length ? pool[Math.floor(random() * pool.length)] : words[k % words.length]);
     }
     const chars = plainChars(stream.join('•'), style);
     return chars.slice(0, flowText(chars, slots, s).consumed);
@@ -172,11 +181,13 @@ export function autoFillRegion(model, region, presetId, style, up) {
     const W = slot.x1 - slot.x0 + 1e-6;
     let x = 0;
     for (let guard = 0; guard < 500; guard++) {
-      const lead = (out.length ? sep : 0) + (x > 0 ? s.charSpace : 0);
+      const lead = x > 0 ? sep + s.charSpace : 0;
       let pick = null;
       if (preset.shuffle) {
-        const fits = words.filter((w) => !recent.includes(w) && x + lead + widths.get(w) <= W);
-        if (fits.length) pick = fits[Math.floor(Math.random() * fits.length)];
+        let fits = words.filter((w) => !recent.includes(w) && x + lead + widths.get(w) <= W);
+        // a narrow spot beside a symbol: sooner a word again than an empty line
+        if (!fits.length && !x) fits = words.filter((w) => !recent.slice(-2).includes(w) && widths.get(w) <= W);
+        if (fits.length) pick = fits[Math.floor(random() * fits.length)];
       } else {
         // keep the order; a word too long for an empty line is passed over
         for (let k = 0; k < (x > 0 ? 1 : words.length) && !pick; k++) {
@@ -194,7 +205,51 @@ export function autoFillRegion(model, region, presetId, style, up) {
   return plainChars(out.join('•'), style);
 }
 
-export function generateLine(model, line, up) {
+function randomFrom(seed) {
+  let a = seed >>> 0;
+  return () => { // mulberry32
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Moves the words of a text line that would land on a symbol along the line, to the
+// first place with room. Returns the letters that still have a place.
+function stepAside(placed, taken, s, mapFor, reach) {
+  const rows = new Map();
+  for (const p of placed) { const k = p.row ?? p.y; if (!rows.has(k)) rows.set(k, []); rows.get(k).push(p); }
+  const out = [];
+  for (const row of rows.values()) {
+    const free = taken.clear(mapFor(row[0]), -reach, reach, row[0].y, s.size);
+    if (free.length === 1 && free[0][0] <= -reach && free[0][1] >= reach) { out.push(...row); continue; }
+    const words = [];
+    row.forEach((p, k) => { if (p.ch !== ' ') { if (k && row[k - 1].ch !== ' ') words[words.length - 1].push(p); else words.push([p]); } });
+    const spans = words.map((w) => ({ w, x0: w[0].x, x1: w[w.length - 1].x + w[w.length - 1].adv }));
+    // away from the anchor: rightwards, leftwards, or both ways from a centred one
+    const right = spans.filter((v) => s.align === 'left' || (s.align !== 'right' && (v.x0 + v.x1) / 2 >= -1e-9));
+    const left = spans.filter((v) => !right.includes(v)).reverse();
+    for (const [list, dir] of [[right, 1], [left, -1]]) {
+      let shift = 0; // words after a moved one move along, so the spaces stay
+      for (const v of list) {
+        const w = v.x1 - v.x0;
+        let best = null;
+        for (const [a, b] of free) {
+          const x = dir > 0 ? Math.max(a, v.x0 + shift) : Math.min(b, v.x1 + shift) - w;
+          if (x < a - 1e-6 || x + w > b + 1e-6) continue;
+          if (best === null || (x - best) * dir < 0) best = x;
+        }
+        if (best === null) break; // no room further along either
+        shift = best - v.x0;
+        for (const p of v.w) out.push({ ...p, x: p.x + shift });
+      }
+    }
+  }
+  return out;
+}
+
+export function generateLine(model, line, up, symbols = []) {
   if (!line.point) return { geo: null, info: { placed: 0, total: 0, lines: [] } };
   const s = resolved(line.settings);
   if (s.align === 'justify') s.align = 'left';
@@ -231,7 +286,9 @@ export function generateLine(model, line, up) {
   } else patch.buildGrid(s.size / 10);
   // anchor sits at mid cap height of the first line
   for (const p of flow.placed) p.y -= s.size / 2;
-  const geo = buildTextSolid(flow.placed, s, mapFor);
+  const taken = obstaclesFor(model, symbols, s);
+  const placed = taken ? stepAside(flow.placed, taken, s, mapFor, reach) : flow.placed;
+  const geo = buildTextSolid(placed, s, mapFor);
   const visible = flow.placed.filter((p) => p.ch !== ' ').length;
-  return { geo, info: { placed: visible - geo.skipped, total: visible, lines: [], skipped: geo.skipped } };
+  return { geo, info: { placed: placed.filter((p) => p.ch !== ' ').length - geo.skipped, total: visible, lines: [], skipped: geo.skipped } };
 }

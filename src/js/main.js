@@ -32,7 +32,7 @@ const S = {
   nextId: 1,
   tool: null, // lettering: brush | bucket | lasso | point
   brush: { shape: 'round', size: 2, erase: false },
-  bucket: { edge: 20, total: 60 },
+  bucket: { edge: 20, total: 90 },
   symTool: 'drag', // drag | translate | rotate | scale
   placing: null, // { shape, name, base, flat } waiting for a click on the model
   swapping: false, // the symbol library is open to replace the selected symbol
@@ -50,7 +50,7 @@ const symDrag = new SymbolDrag(vp, {
   selected: () => { const o = selected(); return S.mode === 'symbol' && o && o.type === 'symbol' ? o : null; },
   tool: () => S.symTool,
   select: (o) => select(o),
-  moved: (o) => { $('hint').textContent = `${round(symbolSize(o))} mm · turned ${Math.round(symbolTurn(o, vp.upLocal()))}° · hold Alt to stop snapping`; },
+  moved: (o) => { followSymbols(); $('hint').textContent = `${round(symbolSize(o))} mm · turned ${Math.round(symbolTurn(o, vp.upLocal()))}° · hold Alt to stop snapping`; },
   done: () => { refreshProps(); refreshHint(); },
 });
 window.__dw = { S, vp, symDrag }; // handy for debugging from the console
@@ -123,8 +123,9 @@ function applyDefaults() {
   S.brush.size = round(d * 0.07, 2);
 }
 
-async function loadSoup(soup, name) {
+async function loadSoup(soup, name, turned = false) {
   await busy('Preparing model…', () => {
+    if (turned) for (let i = 0; i < soup.length; i += 3) { soup[i] = -soup[i]; soup[i + 1] = -soup[i + 1]; } // half a turn, to face the viewer
     const w = weldSoup(soup);
     if (!w.idx.length) throw new Error('The file contains no usable triangles.');
     // local origin = centre of the bounding box
@@ -270,6 +271,7 @@ function syncSymbolHandles() {
   }
   const o = selected();
   symDrag.show(S.model && S.mode === 'symbol' && !def && o && o.type === 'symbol' ? o : null);
+  followSymbols();
 }
 
 function duplicateSymbol(o) {
@@ -319,11 +321,31 @@ function updateMarker(o) {
 
 // ------------------------------------------------------------ generation
 
+const allSymbols = () => S.objects.filter((o) => o.type === 'symbol');
+const fillNow = (o) => autoFillRegion(S.model, o, o.filled.preset, { b: o.filled.b }, vp.upLocal(), allSymbols(), o.filled.seed);
+const newFill = () => ({ preset: S.preset, b: S.autoBold, seed: Math.floor(Math.random() * 2 ** 31) });
+
+// Letters go round symbols, so they are laid out again whenever a symbol changes.
+let symbolState = '';
+const baseIds = new WeakMap();
+let baseSerial = 0;
+function symbolsNow() {
+  return allSymbols().map((o) => {
+    if (!baseIds.has(o.base)) baseIds.set(o.base, ++baseSerial);
+    return [baseIds.get(o.base), ...o.mesh.position.toArray(), ...o.mesh.quaternion.toArray(), ...o.mesh.scale.toArray(), o.bendX, o.bendY, o.warped].join();
+  }).join('|');
+}
+function followSymbols() {
+  const now = S.model ? symbolsNow() : '';
+  if (now === symbolState) return;
+  symbolState = now;
+  for (const o of S.objects) if (isLettering(o) && o.settings.avoid) changed(o);
+}
+
 function generate(o) {
-  if (o.type === 'region' && !o.chars.length) {
-    o.chars = autoFillRegion(S.model, o, S.preset, { b: S.autoBold }, vp.upLocal());
-  }
-  const res = o.type === 'region' ? generateRegion(S.model, o, vp.upLocal()) : generateLine(S.model, o, vp.upLocal());
+  if (o.type === 'region' && !o.chars.length) o.filled = newFill();
+  if (o.filled) o.chars = fillNow(o); // preset text always fills the whole region
+  const res = o.type === 'region' ? generateRegion(S.model, o, vp.upLocal(), allSymbols()) : generateLine(S.model, o, vp.upLocal(), allSymbols());
   setObjectGeo(o, res.geo);
   o.info = res.info;
   o.stale = false;
@@ -630,6 +652,14 @@ function textRows(o) {
   ];
 }
 
+function avoidRows(o) {
+  const s = o.settings;
+  return [
+    check('Go round symbols', s.avoid, (v) => { s.avoid = v; changed(o); refreshProps(); }, 'Letters leave the space under a symbol free'),
+    s.avoid && num('Gap to symbols', s.mSymbol, (v) => { s.mSymbol = v; changed(o); }, { min: 0, unit: 'mm', step: 0.01 }),
+  ];
+}
+
 function regionPanel(o) {
   const s = o.settings;
   const set = (k) => (v) => { s[k] = v; changed(o); };
@@ -658,7 +688,7 @@ function regionPanel(o) {
       check('Auto-fill in bold', S.autoBold, (v) => { S.autoBold = v; }),
       button('Auto-fill region', () => {
         if (!S.model.countRegion(o.rid)) { toast('Paint the region first.'); return; }
-        o.chars = autoFillRegion(S.model, o, S.preset, { b: S.autoBold }, vp.upLocal());
+        o.filled = newFill();
         safeGenerate(o);
         refreshList();
         refreshProps();
@@ -669,6 +699,7 @@ function regionPanel(o) {
       num('Edge gap, sides', s.mSide, set('mSide'), { min: 0, unit: 'mm', step: 0.01 }),
       num('Edge gap, top', s.mTop, set('mTop'), { min: 0, unit: 'mm', step: 0.01 }),
       num('Edge gap, bottom', s.mBottom, set('mBottom'), { min: 0, unit: 'mm', step: 0.01 }),
+      ...avoidRows(o),
       num('Rotation', s.angle, set('angle'), { step: 1, unit: '°', title: 'Turns the lines of text on the surface' }),
       selectBox('Align', [{ value: 'justify', label: 'Fill the line' }, { value: 'left', label: 'Left' }, { value: 'center', label: 'Centre' }, { value: 'right', label: 'Right' }], s.align, set('align')),
       check('Horizontal + surround', s.level, set('level'), 'Keeps the lines of text level and wraps them around the model instead of letting them bend with the surface'),
@@ -690,6 +721,7 @@ function linePanel(o) {
     section('Letters', ...fontRows(o), ...letterRows(o)),
     section('Layout',
       num('Rotation', s.angle, set('angle'), { step: 1, unit: '°' }),
+      ...avoidRows(o),
       check('Horizontal + surround', s.level, set('level'), 'Keeps the lines of text level and wraps them around the model instead of letting them bend with the surface'),
       selectBox('Align', [{ value: 'left', label: 'Starts at the point' }, { value: 'center', label: 'Centred on the point' }, { value: 'right', label: 'Ends at the point' }], s.align, set('align')),
       num('Mesh detail', s.detail, set('detail'), { min: 0, unit: 'mm', step: 0.01, title: 'Largest triangle edge in the letters. 0 = automatic.' })),
@@ -714,6 +746,7 @@ function editorPanel(o) {
   const box = el('div', { class: 'editor', contentEditable: 'true', spellcheck: false, html: charsToHtml(o.chars) });
   const sync = () => {
     o.chars = htmlToChars(box);
+    o.filled = null; // typed text is left as it is
     if (!o.generated && (o.type === 'line' ? o.point : S.model.countRegion(o.rid))) { safeGenerate(o); updateInfo(o); refreshList(); }
     else changed(o);
   };
@@ -1242,7 +1275,7 @@ function saveProject() {
           scale: o.mesh.scale.toArray(), embed: o.embed, bendX: o.bendX, bendY: o.bendY, warped: o.warped, flat: o.flat,
         };
       }
-      const base = { type: o.type, id: o.id, name: o.name, chars: packChars(o.chars), settings: o.settings, generated: o.generated };
+      const base = { type: o.type, id: o.id, name: o.name, chars: packChars(o.chars), settings: o.settings, generated: o.generated, filled: o.filled || null };
       return o.type === 'region' ? { ...base, rid: o.rid } : { ...base, point: o.point };
     });
     const json = {
@@ -1279,6 +1312,7 @@ async function loadProject(project) {
     vp.recenter(S.model);
     vp.frame(S.model.diag);
     applyDefaults();
+    const later = [];
     for (const d of json.objects || []) {
       if (d.type === 'symbol') {
         const base = { pos: typed(Float32Array, files[`sym_${d.id}_pos.bin`]), idx: typed(Uint32Array, files[`sym_${d.id}_idx.bin`]) };
@@ -1288,7 +1322,7 @@ async function loadProject(project) {
         continue;
       }
       const o = {
-        id: d.id, type: d.type, name: d.name, chars: unpackChars(d.chars),
+        id: d.id, type: d.type, name: d.name, chars: unpackChars(d.chars), filled: d.filled || null,
         settings: { ...defaultTextSettings(S.model.diag, DEFAULT_FONT), ...d.settings },
         mesh: null, geo: null, info: null, stale: false, generated: false,
       };
@@ -1296,8 +1330,10 @@ async function loadProject(project) {
       if (d.type === 'region') o.rid = d.rid;
       else { o.point = d.point; o.marker = null; updateMarker(o); }
       S.objects.push(o);
-      if (d.generated) generate(o);
+      if (d.generated) later.push(o);
     }
+    for (const o of later) generate(o); // now that every symbol is in place
+    symbolState = symbolsNow();
     S.nextId = Math.max(json.nextId || 1, ...S.objects.map((o) => o.id + 1));
     S.mode = 'lettering';
     $('start').hidden = true;
@@ -1354,9 +1390,9 @@ for (const b of document.querySelectorAll('[data-test]')) {
   b.addEventListener('click', async () => {
     if (b.dataset.test !== 'pad') { loadSoup(flatPlate(), 'flat_plate'); return; }
     try {
-      const res = await fetch('assets/Primaris%20default%20shoulder.stl');
+      const res = await fetch('assets/tacticus-shoulder-pad.stl');
       if (!res.ok) throw new Error('The shoulder pad model could not be loaded.');
-      await loadSoup(parseSTL(await res.arrayBuffer()), 'shoulder_pad');
+      await loadSoup(parseSTL(await res.arrayBuffer()), 'tacticus_shoulder_pad', true);
     } catch (err) {
       console.error(err);
       toast(err.message);

@@ -299,12 +299,13 @@ function tokenize(chars) {
 
 // Flows text through slots ({ x0, x1, y }) in order.
 // s: { font, size, charSpace, breakWords, align, detail }
-// -> { placed: [{ ch, b, i, s, x, y, adv, slot }], consumed, lines }
+// -> { placed: [{ ch, b, i, s, x, y, adv, slot }], consumed, lines, dropped }
+// A separator that would start a line is left out (dropped).
 export function flowText(chars, slots, s) {
   const units = tokenize(chars);
   const adv = (c) => glyph(s.font, c.ch, c.b, c.i, s.size, s.detail).advance;
   const placed = [], lines = [];
-  let ui = 0, ci = 0, consumed = 0, wrapped = false;
+  let ui = 0, ci = 0, consumed = 0, wrapped = false, dropped = 0;
   for (let si = 0; si < slots.length && ui < units.length; si++) {
     const slot = slots[si];
     const W = slot.x1 - slot.x0;
@@ -317,6 +318,7 @@ export function flowText(chars, slots, s) {
       if (!unit) break;
       if (unit.type === 'nl') { ui++; break; }
       if (unit.type === 'space' && !line.length) { ui++; continue; }
+      if (unit.type === 'sep' && !line.length && si > 0) { ui++; dropped++; continue; }
       const rest = unit.chars.slice(ci);
       let w = 0;
       rest.forEach((c, k) => { w += adv(c) + (k ? s.charSpace : 0); });
@@ -358,7 +360,7 @@ export function flowText(chars, slots, s) {
     consumed = line[line.length - 1].index + 1;
     lines.push(line.map((c) => c.ch).join(''));
   }
-  return { placed, consumed, lines };
+  return { placed, consumed, lines, dropped };
 }
 
 // Unwrapped lines around an anchor point (for text line objects).
