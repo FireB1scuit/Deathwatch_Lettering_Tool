@@ -1,0 +1,57 @@
+# The symbol library: Inquisition and Deathwatch only.
+# Name | part x y size turn flags ; ...    (percent of the symbol; y is up; turn is clockwise)
+# Later parts sit on top with a thin gap round them. "cut" removes the part instead, "f" mirrors it,
+# "fill" closes its holes. w: is a drawing from wh40k-icon, g: one from game-icons.net,
+# anything else is drawn in render.mjs.
+[Deathwatch]
+Deathwatch | w:astartes_chapters/deathwatch
+Kill team shield | shield ; g:skull-crossed-bones 0 5 66 0 cut
+Xenos hunter shield | shield ; g:alien-skull 0 4 70 0 cut
+Xenos skull | g:alien-skull
+Xenos skull, broken | g:cracked-alien-skull
+Xenos skull and swords | g:crossed-swords ; g:alien-skull 0 6 56
+Xenos skull and bones | g:crossed-bones 0 -4 ; g:alien-skull 0 6 58
+Xenos in sight | g:crosshair ; g:alien-skull 0 -2 60
+Skull and crossed bones | g:skull-crossed-bones
+Death's head | g:death-skull
+The long vigil | g:all-seeing-eye
+[Inquisition]
+Inquisition | w:inquisition-02
+Inquisition, skull | w:inquisition-01 ; mask 0 0 36
+Inquisition, plain | w:inquisition-01
+Inquisition, tall | w:inquisition-03
+Ordo Malleus | w:inquisition-ordo-malleus
+Ordo Xenos | w:inquisition-01 ; g:alien-skull 0 0 50
+Ordo Hereticus | g:fire-silhouette ; w:inquisition-01 0 -5 54 0 cut
+Inquisitorial rosette | burst ; w:inquisition-01 0 0 76 0 cut ; mask 0 0 26
+Inquisitorial seal | disc ; w:inquisition-01 0 0 82 0 cut ; mask 0 0 28
+Inquisitorial shield | shield ; w:inquisition-01 0 4 78 0 cut ; mask 0 4 26
+Inquisition and halo | halo ; w:inquisition-01 0 0 78 ; mask 0 0 28
+Inquisition and laurels | g:laurels ; w:inquisition-01 0 4 74 ; mask 0 4 26
+Inquisition and swords | g:crossed-swords ; w:inquisition-01 0 0 78 ; mask 0 0 28
+Inquisition and wings | wings 0 6 ; w:inquisition-01 0 -2 72 ; mask 0 -2 26
+[Chambers militant]
+Grey Knights | w:astartes_chapters/grey-knights
+Red Hunters | w:inquisition-02 ; mask 0 0 34
+Adepta Sororitas | w:adepta-sororitas
+[Inquisitor's regalia]
+Burning book | g:burning-book
+Forbidden tome | g:secret-book
+Candle skull | g:candle-skull
+Burning skull | g:burning-skull
+Crowned skull | g:crowned-skull
+Witch hammer | g:warhammer
+Winged sword | g:winged-sword
+Executioner | g:executioner-hood
+Hooded agent | g:cowled
+Burning eye | g:burning-eye
+Hourglass | g:hourglass
+Scales of judgement | g:scales
+Keys | g:three-keys
+Sealed writ | g:tied-scroll
+Chalice | g:jeweled-chalice
+[Imperial]
+Imperial eagle | g:eagle-emblem
+Imperial skull | w:skull-01
+Crux Terminatus | w:adeptus_astartes/crux-terminatus-01
+Laurels | g:laurels
