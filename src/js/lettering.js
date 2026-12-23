@@ -36,11 +36,11 @@ const resolved = (s) => ({ ...s, detail: s.detail > 0 ? s.detail : s.size * 0.3 
 // come out about as long on the model as they are on paper. Lines of text
 // only go where this holds, so letters are never stretched or squashed.
 const stepA = new THREE.Vector3(), stepB = new THREE.Vector3();
-function keepsShape(patch, u, v, s) {
+function keepsShape(patch, u, v, s, lo = 0.75, hi = 1.33) {
   const h = s.size * 0.25;
   const scale = (u0, v0, u1, v1) => (patch.map(u0, v0, 0, stepA) && patch.map(u1, v1, 0, stepB)
     ? stepA.distanceTo(stepB) / Math.hypot(u1 - u0, v1 - v0) : 0);
-  const fine = (r) => r > 0.75 && r < 1.33;
+  const fine = (r) => r > lo && r < hi;
   return fine(scale(u - h, v, u + h, v)) && fine(scale(u - h, v + s.size, u + h, v + s.size)) && fine(scale(u, v, u, v + s.size));
 }
 
@@ -205,6 +205,39 @@ export function autoFillRegion(model, region, presetId, style, up, symbols = [],
   return plainChars(out.join('•'), style);
 }
 
+// Preset words for a text line: as close to `limit` characters as whole words get,
+// counting the dots and spaces between them.
+export function autoFillLine(presetId, style, limit, seed = 1) {
+  const random = randomFrom(seed);
+  const { words, shuffle } = PRESETS.find((p) => p.id === presetId) || PRESETS[0];
+  let best = '';
+  for (let attempt = 0; attempt < (shuffle ? 300 : 1) && best.length < limit; attempt++) {
+    const out = [], recent = [];
+    for (let used = 0, next = 0; ;) {
+      const room = limit - used - (out.length ? 1 : 0);
+      let pick;
+      if (shuffle) {
+        const fits = words.filter((w) => w.length <= room && !recent.includes(w));
+        pick = fits[Math.floor(random() * fits.length)];
+      } else {
+        // keep the order; only at the start a word that is too long is passed over
+        for (let k = 0; k < (out.length ? 1 : words.length) && !pick; k++) {
+          const w = words[(next + k) % words.length];
+          if (w.length <= room) { pick = w; next += k + 1; }
+        }
+      }
+      if (!pick) break;
+      used += pick.length + (out.length ? 1 : 0);
+      out.push(pick);
+      recent.push(pick);
+      if (recent.length > Math.min(12, words.length - 1)) recent.shift();
+    }
+    const text = out.join('•');
+    if (text.length > best.length) best = text;
+  }
+  return plainChars(best, style);
+}
+
 function randomFrom(seed) {
   let a = seed >>> 0;
   return () => { // mulberry32
@@ -216,16 +249,22 @@ function randomFrom(seed) {
 }
 
 // Moves the words of a text line that would land on a symbol along the line, to the
-// first place with room. Returns the letters that still have a place.
-function stepAside(placed, taken, s, mapFor, reach) {
+// first place with room. Returns the letters that still have a place. A dot between two
+// words that are no longer next to each other goes; `out.dots` counts those.
+function stepAside(placed, s, freeFor, reach) {
   const rows = new Map();
   for (const p of placed) { const k = p.row ?? p.y; if (!rows.has(k)) rows.set(k, []); rows.get(k).push(p); }
   const out = [];
+  out.dots = 0;
   for (const row of rows.values()) {
-    const free = taken.clear(mapFor(row[0]), -reach, reach, row[0].y, s.size);
+    const free = freeFor(row[0]);
     if (free.length === 1 && free[0][0] <= -reach && free[0][1] >= reach) { out.push(...row); continue; }
-    const words = [];
-    row.forEach((p, k) => { if (p.ch !== ' ') { if (k && row[k - 1].ch !== ' ') words[words.length - 1].push(p); else words.push([p]); } });
+    const words = [], dots = []; // each dot with the word before it
+    const gap = (p) => p.ch === ' ' || p.ch === '•';
+    row.forEach((p, k) => {
+      if (p.ch === '•') dots.push({ p, after: words.length - 1 });
+      else if (p.ch !== ' ') { if (k && !gap(row[k - 1])) words[words.length - 1].push(p); else words.push([p]); }
+    });
     const spans = words.map((w) => ({ w, x0: w[0].x, x1: w[w.length - 1].x + w[w.length - 1].adv }));
     // away from the anchor: rightwards, leftwards, or both ways from a centred one
     const right = spans.filter((v) => s.align === 'left' || (s.align !== 'right' && (v.x0 + v.x1) / 2 >= -1e-9));
@@ -241,24 +280,65 @@ function stepAside(placed, taken, s, mapFor, reach) {
           if (best === null || (x - best) * dir < 0) best = x;
         }
         if (best === null) break; // no room further along either
-        shift = best - v.x0;
+        v.shift = shift = best - v.x0;
         for (const p of v.w) out.push({ ...p, x: p.x + shift });
       }
+    }
+    for (const { p, after } of dots) {
+      const a = spans[after], b = spans[after + 1];
+      const together = a && b && a.shift !== undefined && b.shift !== undefined && Math.abs(a.shift - b.shift) < 1e-6;
+      const x = together ? p.x + a.shift : 0;
+      if (together && free.some(([f0, f1]) => x >= f0 - 1e-6 && x + p.adv <= f1 + 1e-6)) out.push({ ...p, x });
+      else out.dots++;
     }
   }
   return out;
 }
 
-export function generateLine(model, line, up, symbols = []) {
-  if (!line.point) return { geo: null, info: { placed: 0, total: 0, lines: [] } };
+// fill(limit, k) gives the k-th choice of preset words of at most `limit` characters.
+// With it the line gets as many whole words as there is room for, staying on the face
+// that was clicked. Only if not one word fits there may it run on over the edges.
+export function generateLine(model, line, up, symbols = [], fill = null) {
+  const res = layLine(model, line, up, symbols, fill, !!fill);
+  return fill && line.point && !res.chars.length ? layLine(model, line, up, symbols, fill, false) : res;
+}
+
+// The stretch around the anchor of a line where letters stay on the face and in shape.
+function stretchAt(chart, y, s, reach, onto) {
+  const { model } = chart, step = s.size / 8, near = (s.size * 0.4) ** 2, g = chart.grid;
+  const there = (u, v) => {
+    if (g) { // on the flattened chart
+      const cx = Math.floor((u - g.u0) / g.cell), cy = Math.floor((v - g.v0) / g.cell);
+      return cx >= 0 && cy >= 0 && cx < g.W && cy < g.H && g.cellTri[cy * g.W + cx] >= 0;
+    }
+    const q = chart.flat(u, v), hit = model.closest(q);
+    return hit && onto(hit.tri) && hit.point.distanceToSquared(q) < near;
+  };
+  const fits = (x) => (g || chart.closed || (x + chart.origin >= 0 && x + chart.origin <= chart.length))
+    && [0, 0.5, 1].every((r) => there(x, y + s.size * r)) && keepsShape(chart, x, y, s, 0.7, 1.4); // as strict as buildTextSolid
+  let from = null; // right at the anchor, or just beside it
+  for (let k = 0; k <= 8 && from === null; k++) for (const x of [k * step, -k * step]) if (from === null && fits(x)) from = x;
+  if (from === null) return null;
+  const limit = chart.closed ? Math.min(reach, chart.length / 2) : reach;
+  let a = from, b = from;
+  while (a - step > -limit && fits(a - step)) a -= step;
+  while (b + step < limit && fits(b + step)) b += step;
+  return [a, b];
+}
+
+function layLine(model, line, up, symbols, fill, stay) {
+  if (!line.point) return { geo: null, chars: line.chars, info: { placed: 0, total: 0, lines: [] } };
   const s = resolved(line.settings);
   if (s.align === 'justify') s.align = 'left';
   const hit = model.closest(new THREE.Vector3().fromArray(line.point));
   const n = model.normal(hit.tri);
-  const flow = flowFree(line.chars, s);
+  const face = stay && new Uint8Array(model.T);
+  if (face) for (const t of model.bucketTris(hit.tri, 20, 104)) face[t] = 1;
+  const onto = (t) => (face ? face[t] === 1 : model.faceN[t * 3] * n.x + model.faceN[t * 3 + 1] * n.y + model.faceN[t * 3 + 2] * n.z > -0.25);
+  const wanted = fill ? fill(Infinity, 0) : line.chars;
+  const flow = flowFree(wanted, s);
   const reach = flow.width + (flow.rows + 1) * (s.size + s.lineSpace) + s.size * 2;
-  const patch = new Patch(model, hit.tri, hit.point, surfaceU(n, up, s.angle),
-    (t) => model.faceN[t * 3] * n.x + model.faceN[t * 3 + 1] * n.y + model.faceN[t * 3 + 2] * n.z > -0.25, reach);
+  const patch = new Patch(model, hit.tri, hit.point, surfaceU(n, up, s.angle), onto, reach);
   let mapFor = () => patch;
   const slope = up.clone().addScaledVector(n, -up.dot(n));
   if (s.level && slope.lengthSq() > 0.02) {
@@ -266,7 +346,7 @@ export function generateLine(model, line, up, symbols = []) {
     slope.normalize();
     const lvlUp = tilted(up, n, s.angle), lvlSlope = tilted(slope, n, s.angle);
     const tris = [];
-    for (let t = 0; t < model.T; t++) if (model.faceN[t * 3] * n.x + model.faceN[t * 3 + 1] * n.y + model.faceN[t * 3 + 2] * n.z > -0.25) tris.push(t);
+    for (let t = 0; t < model.T; t++) if (onto(t)) tris.push(t);
     const pitch = s.size + s.lineSpace;
     const rows = new Map();
     mapFor = (p) => rows.get(p.row);
@@ -284,11 +364,44 @@ export function generateLine(model, line, up, symbols = []) {
       rows.set(p.row, best ? best.line : { map: () => false });
     }
   } else patch.buildGrid(s.size / 10);
-  // anchor sits at mid cap height of the first line
-  for (const p of flow.placed) p.y -= s.size / 2;
   const taken = obstaclesFor(model, symbols, s);
-  const placed = taken ? stepAside(flow.placed, taken, s, mapFor, reach) : flow.placed;
-  const geo = buildTextSolid(placed, s, mapFor);
-  const visible = flow.placed.filter((p) => p.ch !== ' ').length;
-  return { geo, info: { placed: placed.filter((p) => p.ch !== ' ').length - geo.skipped, total: visible, lines: [], skipped: geo.skipped } };
+  const clear = new Map(); // free stretches per row
+  const freeFor = (p) => {
+    if (!clear.has(p.y)) clear.set(p.y, new Map());
+    const rows = clear.get(p.y);
+    if (!rows.has(p.row)) {
+      const chart = mapFor(p);
+      // words that are filled in have to fit; typed ones go where they were put
+      const room = fill ? (chart.model ? stretchAt(chart, p.y, s, reach, onto) : null) : [-reach, reach];
+      rows.set(p.row, !room ? [] : taken ? taken.clear(chart, room[0], room[1], p.y, s.size) : [room]);
+    }
+    return rows.get(p.row);
+  };
+  const seen = (list) => list.filter((p) => p.ch !== ' ').length;
+  const lay = (chars, letters) => {
+    // anchor sits at mid cap height of the first line
+    for (const p of letters) p.y -= s.size / 2;
+    const placed = taken || fill ? stepAside(letters, s, freeFor, reach) : letters;
+    const total = seen(letters) - (placed.dots || 0);
+    if (fill && seen(placed) < total) return { info: { placed: seen(placed), total } };
+    const geo = buildTextSolid(placed, s, mapFor);
+    return { geo, chars, info: { placed: seen(placed) - geo.skipped, total, lines: [], skipped: geo.skipped } };
+  };
+  const all = lay(wanted, flow.placed);
+  if (!fill || all.info.placed >= all.info.total) return all;
+  // too much for this spot: the longest choice of words that fits in full
+  const tried = new Set();
+  const room = flow.placed.length ? freeFor(flow.placed[0]).reduce((a, [x0, x1]) => a + x1 - x0, 0) : 0;
+  for (let limit = Math.min(wanted.length - 1, Math.ceil(room / (s.size * 0.5)) + 2); room && limit > 0; limit--) {
+    for (let k = 0; k < 40; k++) {
+      const chars = fill(limit, k), text = chars.map((c) => c.ch).join('');
+      if (!text || tried.has(text)) continue;
+      tried.add(text);
+      const letters = flowFree(chars, s).placed;
+      if (s.level) for (const p of letters) p.row = 0;
+      const res = lay(chars, letters);
+      if (res.info.placed >= res.info.total) return Object.assign(res, { short: true });
+    }
+  }
+  return { geo: { pos: new Float32Array(0), idx: new Uint32Array(0), skipped: 0 }, chars: [], short: true, info: { placed: 0, total: 0, lines: [], skipped: 0 } };
 }

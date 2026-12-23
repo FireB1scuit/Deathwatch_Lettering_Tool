@@ -5,7 +5,7 @@ import { Viewport } from './viewport.js';
 import { MainModel } from './model.js';
 import { weldSoup, subdivide } from './meshprep.js';
 import { families, loadBuiltinFonts, addCustomFont, DEFAULT_FONT, plainChars, charsToString, charsToHtml, htmlToChars, packChars, unpackChars } from './text.js';
-import { defaultTextSettings, generateRegion, generateLine, autoFillRegion } from './lettering.js';
+import { defaultTextSettings, generateRegion, generateLine, autoFillRegion, autoFillLine } from './lettering.js';
 import { BUILTIN_SYMBOLS, loadSymbolLibrary, symbolLibrary, symbolName, symbolSvg, symbolBase, mirrorBase, baseFromSoup, baseFromSvg, symbolTurn, setSymbolTurn, rebuildSymbol } from './symbols.js';
 import { SymbolDrag } from './symboldrag.js';
 import { parseSTL, read3MF, write3MF, writeSTL, download, bytes, u8 } from './io.js';
@@ -41,6 +41,7 @@ const S = {
   facet: false,
   editor: false,
   preset: PRESETS[0].id,
+  limit: 20, // characters in a text line
   autoBold: true,
   autoUpdate: true,
 };
@@ -197,9 +198,10 @@ function addRegion() {
 function addLine() {
   const n = S.objects.filter((o) => o.type === 'line').length + 1;
   const o = {
-    id: S.nextId++, type: 'line', name: 'Text line ' + n, point: null, chars: plainChars('XENOS', { b: true }),
+    id: S.nextId++, type: 'line', name: 'Text line ' + n, point: null, chars: [], filled: newFill(),
     settings: { ...defaultTextSettings(S.model.diag, DEFAULT_FONT), align: 'center' }, mesh: null, geo: null, marker: null, info: null, stale: false, generated: false,
   };
+  o.chars = fillNow(o);
   S.objects.push(o);
   S.tool = 'point';
   select(o);
@@ -329,8 +331,8 @@ function updateMarker(o) {
 // ------------------------------------------------------------ generation
 
 const allSymbols = () => S.objects.filter((o) => o.type === 'symbol');
-const fillNow = (o) => autoFillRegion(S.model, o, o.filled.preset, { b: o.filled.b }, vp.upLocal(), allSymbols(), o.filled.seed);
-const newFill = () => ({ preset: S.preset, b: S.autoBold, seed: Math.floor(Math.random() * 2 ** 31) });
+const fillNow = (o) => o.type === 'line' ? autoFillLine(o.filled.preset, { b: o.filled.b }, o.filled.limit, o.filled.seed) : autoFillRegion(S.model, o, o.filled.preset, { b: o.filled.b }, vp.upLocal(), allSymbols(), o.filled.seed);
+const newFill = () => ({ preset: S.preset, b: S.autoBold, limit: S.limit, seed: Math.floor(Math.random() * 2 ** 31) });
 
 // Letters go round symbols, so they are laid out again whenever a symbol changes.
 let symbolState = '';
@@ -351,8 +353,16 @@ function followSymbols() {
 
 function generate(o) {
   if (o.type === 'region' && !o.chars.length) o.filled = newFill();
-  if (o.filled) o.chars = fillNow(o); // preset text always fills the whole region
-  const res = o.type === 'region' ? generateRegion(S.model, o, vp.upLocal(), allSymbols()) : generateLine(S.model, o, vp.upLocal(), allSymbols());
+  let res;
+  if (o.type === 'line') {
+    const f = o.filled;
+    const fill = f && o.point ? (limit, k) => autoFillLine(f.preset, { b: f.b }, Math.min(limit, f.limit), f.seed + k * 7919) : null;
+    res = generateLine(S.model, o, vp.upLocal(), allSymbols(), fill);
+    if (fill) { o.chars = res.chars; res.info.short = !!res.short; }
+  } else {
+    if (o.filled) o.chars = fillNow(o); // preset text always fills the whole region
+    res = generateRegion(S.model, o, vp.upLocal(), allSymbols());
+  }
   setObjectGeo(o, res.geo);
   o.info = res.info;
   o.stale = false;
@@ -399,6 +409,10 @@ function infoText(o) {
   if (!o.generated || !o.info) return o.type === 'line' && !o.point ? 'Click on the model to place the point.' : 'Ready to fill.';
   const i = o.info;
   const lost = i.total - i.placed;
+  if (o.type === 'line' && o.filled && !lost) {
+    return !o.chars.length ? (i.short ? 'There is no room for a word here. Move the point or make the letters smaller.' : 'No word is that short. Raise the character limit.')
+      : `${o.chars.length} characters${i.short ? ', there is no room for more here' : ''}${o.stale ? '. The settings have changed since.' : ''}`;
+  }
   let t = lost > 0 ? `${i.placed} of ${i.total} letters placed, ${lost} did not fit` : `${i.placed} letters placed`;
   if (o.type === 'region' && i.lines.length) t += ` on ${i.lines.length} line${i.lines.length > 1 ? 's' : ''}`;
   if (o.stale) t += '. The settings have changed since.';
@@ -565,7 +579,7 @@ function refreshList() {
   $('scene-list').replaceChildren(
     group('object', 'Model', null, [el('div', { class: 'item', onclick: () => setMode('object'), title: 'Turn the model or lay it on a face' },
       el('span', { class: 'ico', html: '<svg viewBox="0 0 18 18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" d="M2.500 14.500C2.500 7 5 2.500 9 2.500s6.500 4.500 6.500 12zM2.500 12h13"/></svg>' }), el('span', { class: 'name' }, S.name.replace(/_/g, ' ')))]),
-    group('lettering', 'Lettering', [add('+ Region', 'Paint an area to fill with lines of letters', () => addRegion()), add('+ Text line', 'Put one line of text on a point', () => addLine())], S.objects.filter(isLettering).map(item), 'Nothing yet. Add a region to paint one.'),
+    group('lettering', 'Lettering', [add('+ Region', 'Paint an area to fill with lines of letters', () => addRegion()), add('+ Text line', 'A line of words on a point, up to a number of characters', () => addLine())], S.objects.filter(isLettering).map(item), 'Nothing yet. Add a region to paint one.'),
     group('symbol', 'Symbols', [add('+ Symbol', 'Choose a symbol to add', () => { S.sel = null; setMode('symbol'); })], allSymbols().map(item), 'Nothing yet.'));
 }
 
@@ -608,7 +622,7 @@ function refreshFoot() {
       o.type === 'region' && !o.generated && S.model.countRegion(o.rid) > 0 && button(o.chars.length ? 'Generate letters' : 'Fill region', run, 'wide primary'),
       o.type === 'line' && !o.generated && o.point && button('Generate letters', run, 'wide primary'),
       o.generated && o.stale && button('Update letters', run, 'wide primary'),
-      o.generated && !o.stale && o.filled && !S.editor && button('Shuffle the words', () => { o.filled = newFill(); run(); }, 'wide', 'Fills the region with other words from the preset'),
+      o.generated && !o.stale && o.filled && !S.editor && button('Shuffle the words', () => { o.filled = newFill(); run(); }, 'wide', 'Picks other words from the preset'),
     ];
   } else if (S.mode === 'lettering' && S.objects.some(isLettering)) kids = [button('Generate all', () => generateAll(), 'wide', 'Lays out every region and text line again')];
   $('props-foot').replaceChildren(...kids.filter(Boolean));
@@ -620,7 +634,7 @@ function letteringHome() {
       button('Add a region', () => addRegion(), 'wide primary'),
       note('Paint an area on the model. It fills up with lines of letters.'),
       button('Add a text line', () => addLine(), 'wide'),
-      note('One line of text, placed on a point you click.')),
+      note('Click a point and it fills with words, up to a character limit you set.')),
     section(null, autoUpdateRow()),
   ];
 }
@@ -698,11 +712,37 @@ function avoidRows(o) {
   ];
 }
 
+// Which words an item is filled with, and for a text line how many characters.
+function wordRows(o) {
+  const typed = o.chars.length > 0 && !o.filled;
+  const fill = (key, v) => {
+    S[key] = v;
+    if (!o.filled) return;
+    Object.assign(o.filled, { preset: S.preset, b: S.autoBold, limit: S.limit });
+    if (o.generated) { changed(o); return; }
+    if (o.type === 'line') o.chars = fillNow(o); // show the words before the point is placed
+    updateInfo(o);
+  };
+  if (o.filled) { S.preset = o.filled.preset; S.autoBold = o.filled.b; S.limit = o.filled.limit || S.limit; }
+  return [
+    o.type === 'line' && !typed && num('Character limit', S.limit, (v) => fill('limit', Math.round(v)), { min: 2, max: 500, step: 1, digits: 0, title: 'The line is filled with words up to this many characters, counting dots and spaces' }),
+    selectBox('Words', PRESETS.map((p) => ({ value: p.id, label: p.name })), S.preset, (v) => fill('preset', v)),
+    check('Bold', S.autoBold, (v) => fill('autoBold', v)),
+    ...textRows(o),
+    typed && button('Replace with preset words', () => {
+      if (o.type === 'region' && !S.model.countRegion(o.rid)) { toast('Paint the region first.'); return; }
+      o.filled = newFill();
+      if (o.type === 'line' && !o.point) o.chars = fillNow(o); else safeGenerate(o);
+      refreshList();
+      refreshProps();
+    }, 'wide', o.type === 'line' ? 'Fills the line with preset words, up to the character limit' : 'Fills the region with as many preset words as fit'),
+  ];
+}
+
 function regionPanel(o) {
   const s = o.settings;
   const set = (k) => (v) => { s[k] = v; changed(o); };
   const setTool = (t) => { S.tool = t; refreshProps(); refreshHint(); brushCursor.visible = false; vp.dirty(); };
-  const refill = () => { if (!o.filled) return; Object.assign(o.filled, { preset: S.preset, b: S.autoBold }); changed(o); };
   return [
     section('Area',
       toolbar([{ id: 'brush', label: 'Brush' }, { id: 'bucket', label: 'Bucket' }, { id: 'lasso', label: 'Lasso' }], S.tool, setTool),
@@ -723,16 +763,7 @@ function regionPanel(o) {
         updateInfo(o);
       }, 'wide')),
     section('Text',
-      selectBox('Words', PRESETS.map((p) => ({ value: p.id, label: p.name })), S.preset, (v) => { S.preset = v; refill(); }),
-      check('Bold', S.autoBold, (v) => { S.autoBold = v; refill(); }),
-      ...textRows(o),
-      o.chars.length > 0 && !o.filled && button('Replace with preset words', () => {
-        if (!S.model.countRegion(o.rid)) { toast('Paint the region first.'); return; }
-        o.filled = newFill();
-        safeGenerate(o);
-        refreshList();
-        refreshProps();
-      }, 'wide', 'Fills the region with as many preset words as fit')),
+      ...wordRows(o)),
     fold('Letters', true, ...fontRows(o), ...letterRows(o)),
     fold('Layout', false,
       selectBox('Align', [{ value: 'justify', label: 'Fill the line' }, { value: 'left', label: 'Left' }, { value: 'center', label: 'Centre' }, { value: 'right', label: 'Right' }], s.align, set('align')),
@@ -757,7 +788,7 @@ function linePanel(o) {
     section('Point on the model',
       toolbar([{ id: 'point', label: o.point ? 'Move the point' : 'Place the point' }], S.tool, (t) => { S.tool = t; refreshProps(); refreshHint(); }),
       note(o.point ? 'The text is anchored at the gold dot.' : 'Click on the model to place the text.')),
-    section('Text', ...textRows(o)),
+    section('Text', ...wordRows(o)),
     fold('Letters', true, ...fontRows(o), ...letterRows(o)),
     fold('Layout', false,
       selectBox('Align', [{ value: 'left', label: 'Starts at the point' }, { value: 'center', label: 'Centred on the point' }, { value: 'right', label: 'Ends at the point' }], s.align, set('align')),
@@ -1431,14 +1462,14 @@ $('btn-browse').addEventListener('click', async () => { const f = await pickFile
 for (const b of document.querySelectorAll('[data-test]')) {
   b.addEventListener('click', async () => {
     if (b.dataset.test !== 'pad') { loadSoup(flatPlate(), 'flat_plate'); return; }
-    try {
-      const res = await fetch('assets/tacticus-shoulder-pad.stl');
+    const soup = await busy('Fetching the shoulder pad…', async () => {
+      const res = await fetch('assets/tacticus-shoulder-pad.stl.gz');
       if (!res.ok) throw new Error('The shoulder pad model could not be loaded.');
-      await loadSoup(parseSTL(await res.arrayBuffer()), 'tacticus_shoulder_pad', true);
-    } catch (err) {
-      console.error(err);
-      toast(err.message);
-    }
+      const file = await res.blob(), [b0, b1] = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+      const packed = b0 === 0x1f && b1 === 0x8b; // some servers unpack it on the way
+      return parseSTL(await (packed ? new Response(file.stream().pipeThrough(new DecompressionStream('gzip'))) : file).arrayBuffer());
+    });
+    if (soup) loadSoup(soup, 'tacticus_shoulder_pad', true);
   });
 }
 

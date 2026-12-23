@@ -40,8 +40,8 @@ All paths are relative, and every library and font is vendored in `src/vendor` a
 - **Layout**: the silver side lists the model, the lettering and the symbols, and its headings switch between the three modes. The options of whatever is selected are on the right. Drag the edge of either side to resize it.
 - **View**: left-drag orbits, right-drag pans, wheel zooms. While a paint tool is active, drag on empty space or hold Alt to orbit.
 - **Lettering**
-  - *Region*: paint an area with the brush (round, square, triangle, single face), the bucket (flood fill limited by angle) or the lasso. Shift erases. Press **Fill region** to fill it with litany words and **Shuffle the words** for a different set, or **Edit text** to type your own and set bold, italic or strike-through on the selected part.
-  - *Text line*: click a point on the model and one line of text is placed there.
+  - *Region*: paint an area with the brush (round, square, triangle, single face), the bucket (fills a face up to its edges, also rounded ones) or the lasso. Shift erases. Press **Fill region** to fill it with litany words and **Shuffle the words** for a different set, or **Edit text** to type your own and set bold, italic or strike-through on the selected part.
+  - *Text line*: click a point on the model and it is filled with litany words there. Enter a **Character limit** (dots and spaces count): the line gets as many whole words as fit within it, and fewer if the model has no room for more. **Shuffle the words** and **Edit text** work as they do for a region.
   - Letters keep clear of symbols: they are laid out again whenever a symbol is placed, moved or deleted. Set the distance with **Gap to symbols** under Spacing, or turn off **Go round symbols** there.
   - Letter size, spacing, how far the letters stand out and reach in, edge gaps, rotation and alignment are typed in on the right.
 - **Symbols**: pick one of 47 Inquisition and Deathwatch symbols, a plain shape, or your own STL, 3MF or SVG, then click on the model.
@@ -75,6 +75,7 @@ Rockwell cannot be shipped with the tool for licence reasons, so the default is 
 | `src/js/symbols.js` | Symbol library and shapes, bending and surface warp |
 | `src/js/symboldrag.js` | Dragging, sizing and turning symbols on the model, middle lines, placing preview |
 | `src/assets/symbols.json` | The symbol library, made by `tools/symbols` |
+| `src/assets/tacticus-shoulder-pad.stl.gz` | The example model, a gzipped STL |
 | `src/assets/start-pad.webp` | Picture on the start page, a pad made with this tool |
 | `src/js/io.js` | STL and 3MF reading and writing |
 
