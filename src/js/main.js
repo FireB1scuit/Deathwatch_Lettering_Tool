@@ -6,7 +6,8 @@ import { MainModel } from './model.js';
 import { weldSoup, subdivide } from './meshprep.js';
 import { families, loadBuiltinFonts, addCustomFont, DEFAULT_FONT, plainChars, charsToString, charsToHtml, htmlToChars, packChars, unpackChars } from './text.js';
 import { defaultTextSettings, generateRegion, generateLine, autoFillRegion } from './lettering.js';
-import { BUILTIN_SYMBOLS, builtinBase, baseFromSoup, baseFromSvg, surfaceQuaternion, rebuildSymbol } from './symbols.js';
+import { BUILTIN_SYMBOLS, loadSymbolLibrary, symbolLibrary, symbolName, symbolSvg, symbolBase, mirrorBase, baseFromSoup, baseFromSvg, symbolTurn, setSymbolTurn, rebuildSymbol } from './symbols.js';
+import { SymbolDrag } from './symboldrag.js';
 import { parseSTL, read3MF, write3MF, writeSTL, download, bytes, u8 } from './io.js';
 import { PRESETS } from './presets.js';
 import { flatPlate } from './testmodels.js';
@@ -32,8 +33,9 @@ const S = {
   tool: null, // lettering: brush | bucket | lasso | point
   brush: { shape: 'round', size: 2, erase: false },
   bucket: { edge: 20, total: 60 },
-  symTool: 'translate',
-  placing: null, // { shape, base } waiting for a click on the model
+  symTool: 'drag', // drag | translate | rotate | scale
+  placing: null, // { shape, name, base, flat } waiting for a click on the model
+  swapping: false, // the symbol library is open to replace the selected symbol
   uniform: true,
   objTool: 'rotate', // rotate | lay
   facet: false,
@@ -42,7 +44,16 @@ const S = {
   autoBold: true,
   autoUpdate: true,
 };
-window.__dw = { S, vp }; // handy for debugging from the console
+const symDrag = new SymbolDrag(vp, {
+  model: () => S.model,
+  symbols: () => S.objects.filter((o) => o.type === 'symbol'),
+  selected: () => { const o = selected(); return S.mode === 'symbol' && o && o.type === 'symbol' ? o : null; },
+  tool: () => S.symTool,
+  select: (o) => select(o),
+  moved: (o) => { $('hint').textContent = `${round(symbolSize(o))} mm · turned ${Math.round(symbolTurn(o, vp.upLocal()))}° · hold Alt to stop snapping`; },
+  done: () => { refreshProps(); refreshHint(); },
+});
+window.__dw = { S, vp, symDrag }; // handy for debugging from the console
 
 const selected = () => S.objects.find((o) => o.id === S.sel) || null;
 const isLettering = (o) => o && (o.type === 'region' || o.type === 'line');
@@ -97,7 +108,9 @@ function clearObjects() {
   S.nextId = 1;
   S.tool = null;
   S.placing = null;
+  S.swapping = false;
   S.editor = false;
+  syncSymbolHandles();
 }
 
 function disposeObject(o) {
@@ -191,30 +204,79 @@ function symbolExtents(base) {
   return [s.x || 1, s.y || 1, s.z || 1];
 }
 
-function addSymbol(def, position, quaternion, scale = null) {
-  const n = S.objects.filter((o) => o.type === 'symbol').length + 1;
+const symbolSize = (o) => Math.max(o.ext[0] * o.mesh.scale.x, o.ext[1] * o.mesh.scale.y);
+const LIBRARY_MIN = 4; // mm: below this the finest lines of a library symbol get too thin to print
+
+function symbolTitle(def) {
+  if (def.name) return def.name;
+  const base = symbolName(def.shape) || 'Symbol';
+  const used = new Set(S.objects.map((o) => o.name));
+  let n = 2, name = base;
+  while (used.has(name)) name = `${base} ${n++}`;
+  return name;
+}
+
+function newSymbolScale(def) {
+  const d = S.model.diag, k = Math.min(d * 0.3, Math.max(5, d * 0.14));
+  if (!def.flat) return new THREE.Vector3(k, k, k);
+  const height = Math.min(d * 0.02, Math.max(0.35, d * 0.006)); // flat artwork stands out a fixed, small amount
+  return new THREE.Vector3(k, k, height / symbolExtents(def.base)[2]);
+}
+
+function makeSymbol(def, position, quaternion, scale = null) {
   const mesh = new THREE.Mesh(new THREE.BufferGeometry(), vp.materials.addon);
   mesh.castShadow = true;
   mesh.position.copy(position);
   mesh.quaternion.copy(quaternion);
-  const k = S.model.diag * 0.14;
-  mesh.scale.copy(scale || new THREE.Vector3(k, k, k));
+  mesh.scale.copy(scale || newSymbolScale(def));
   const o = {
-    id: S.nextId++, type: 'symbol', name: def.name || `${def.shape[0].toUpperCase()}${def.shape.slice(1)} ${n}`, shape: def.shape, base: def.base,
-    ext: symbolExtents(def.base), embed: round(S.model.diag * 0.006, 2), bendX: 0, bendY: 0, warped: false, mesh,
+    id: 0, type: 'symbol', name: symbolTitle(def), shape: def.shape, base: def.base, flat: !!def.flat,
+    ext: symbolExtents(def.base), embed: round(S.model.diag * 0.006, 2), bendX: 0, bendY: 0, warped: true, mesh,
   };
   Object.assign(o, def.params || {});
-  vp.root.add(mesh);
+  return o;
+}
+
+function addSymbol(def, position, quaternion, scale = null) {
+  const o = makeSymbol(def, position, quaternion, scale);
+  o.id = S.nextId++;
+  vp.root.add(o.mesh);
   rebuildSymbol(o, S.model);
   S.objects.push(o);
   return o;
 }
 
+// Other artwork in the same place, at the same size, height and turn.
+function swapSymbol(o, def) {
+  const size = symbolSize(o), height = o.ext[2] * o.mesh.scale.z, auto = symbolName(o.shape);
+  o.base = def.base;
+  o.shape = def.shape;
+  o.ext = symbolExtents(def.base);
+  o.mesh.scale.set(size, size, def.flat && o.flat ? height / o.ext[2] : def.flat ? newSymbolScale(def).z : size);
+  o.flat = !!def.flat;
+  if (auto && o.name.startsWith(auto)) { o.name = ''; o.name = symbolTitle(def); }
+  rebuildSymbol(o, S.model);
+}
+
+// The preview that follows the pointer while a symbol waits to be placed.
+function syncSymbolHandles() {
+  const def = S.mode === 'symbol' && S.model ? S.placing : null;
+  if (!def) symDrag.setGhost(null);
+  else if (!symDrag.ghost || symDrag.ghost.def !== def) {
+    const g = makeSymbol(def, new THREE.Vector3(), new THREE.Quaternion());
+    g.def = def;
+    g.mesh.material = vp.materials.ghost;
+    symDrag.setGhost(g);
+  }
+  const o = selected();
+  symDrag.show(S.model && S.mode === 'symbol' && !def && o && o.type === 'symbol' ? o : null);
+}
+
 function duplicateSymbol(o) {
   const side = new THREE.Vector3(o.mesh.scale.x * o.ext[0] * 1.15, 0, 0).applyQuaternion(o.mesh.quaternion);
-  const copy = addSymbol({ shape: o.shape, base: o.base, name: o.name + ' copy', params: { embed: o.embed, bendX: o.bendX, bendY: o.bendY, warped: o.warped } },
+  const copy = addSymbol({ shape: o.shape, base: o.base, name: o.name + ' copy', params: { flat: o.flat, embed: o.embed, bendX: o.bendX, bendY: o.bendY, warped: o.warped } },
     o.mesh.position.clone().add(side), o.mesh.quaternion, o.mesh.scale);
-  rebuildSymbol(copy, S.model);
+  if (copy.warped) symDrag.settle(copy);
   select(copy);
 }
 
@@ -226,7 +288,7 @@ function removeObject(o) {
   }
   disposeObject(o);
   S.objects = S.objects.filter((x) => x !== o);
-  if (S.sel === o.id) { S.sel = null; S.tool = null; S.editor = false; }
+  if (S.sel === o.id) { S.sel = null; S.tool = null; S.editor = false; S.swapping = false; }
   refreshAll();
 }
 
@@ -334,6 +396,7 @@ function select(o) {
   else if (o.type === 'line') S.tool = o.point ? null : 'point';
   else if (S.tool === 'point') S.tool = null;
   S.placing = null;
+  S.swapping = false;
   refreshAll();
 }
 
@@ -344,6 +407,7 @@ function setMode(mode) {
   if (o && ((mode === 'symbol') !== (o.type === 'symbol') || mode === 'object')) S.sel = null;
   S.tool = null;
   S.placing = null;
+  S.swapping = false;
   S.editor = false;
   if (mode !== 'object') { S.objTool = 'rotate'; }
   refreshAll();
@@ -387,7 +451,7 @@ function refreshMaterials() {
 function refreshGizmo() {
   const g = vp.gizmo;
   const o = selected();
-  if (S.mode === 'symbol' && o && o.type === 'symbol' && !S.placing) {
+  if (S.mode === 'symbol' && o && o.type === 'symbol' && !S.placing && S.symTool !== 'drag') {
     g.attach(o.mesh);
     g.setMode(S.symTool);
     g.setSpace('local');
@@ -396,11 +460,12 @@ function refreshGizmo() {
     g.setMode('rotate');
     g.setSpace('world');
   } else g.detach();
+  syncSymbolHandles();
   vp.dirty();
 }
 
 vp.gizmo.addEventListener('dragging-changed', (e) => {
-  if (e.value) return;
+  if (e.value) { symDrag.show(null); return; }
   const o = selected();
   if (vp.gizmo.object === vp.root) {
     vp.recenter(S.model);
@@ -413,6 +478,7 @@ vp.gizmo.addEventListener('dragging-changed', (e) => {
     }
     rebuildSymbol(o, S.model);
   }
+  syncSymbolHandles();
   refreshProps();
   vp.dirty();
 });
@@ -433,7 +499,7 @@ function refreshHint() {
     } else if (o && o.type === 'line') t = S.tool === 'point' ? 'Click on the model to set where the text line goes.' : 'Edit the text and its settings on the right.';
     else t = 'Add a region or a text line, or click an existing one. Esc steps back.';
   } else if (S.mode === 'symbol') {
-    t = S.placing ? 'Click on the model to place the symbol.' : o ? 'Drag the arrows, wheels or handles, or type exact values. Esc deselects.' : 'Choose a symbol to add, or click a highlighted symbol to select it.';
+    t = S.placing ? 'Click on the model to place the symbol. Hold Alt to stop snapping to the middle lines.' : o ? (S.symTool === 'drag' ? 'Drag the symbol over the model. Pull the gold corner to size and turn it. Esc deselects.' : 'Drag the arrows, wheels or handles, or type exact values. Esc deselects.') : 'Choose a symbol to add, or click a highlighted symbol to select it.';
   } else t = S.objTool === 'lay' ? 'Click a face to lay it on the ground.' : 'Drag a wheel to rotate the model, or type exact angles.';
   $('hint').textContent = t;
 }
@@ -448,7 +514,7 @@ function refreshList() {
     ondblclick: () => { const n = prompt('Name', o.name); if (n) { o.name = n; refreshAll(); } },
     title: 'Click to select, double-click to rename',
   },
-  el('span', { class: 'ico' }, o.type === 'region' ? '▦' : o.type === 'line' ? 'T' : '◆'),
+  el('span', { class: 'ico' }, o.type === 'region' ? '▦' : o.type === 'line' ? 'T' : symbolIcon(o.shape) || '◆'),
   el('span', { class: 'name' }, o.name),
   o.stale && el('span', { class: 'stale', title: 'Out of date' }, '●'),
   el('button', { class: 'x', title: 'Delete', onclick: (e) => { e.stopPropagation(); removeObject(o); } }, '×'));
@@ -676,13 +742,20 @@ function editorPanel(o) {
   ];
 }
 
-function symbolHome() {
-  const arm = (shape) => { S.placing = { shape, base: builtinBase(shape) }; refreshAll(); };
+const symbolIcon = (shape) => { const svg = symbolSvg(shape); return svg && el('span', { class: 'symico', html: svg }); };
+
+// Every symbol there is, by group. onpick gets { shape, name, base, flat }.
+function symbolPicker(current, onpick) {
+  const tile = (shape) => el('button', {
+    type: 'button', class: 'symtile' + (shape === current ? ' on' : ''), title: symbolName(shape), 'aria-pressed': String(shape === current),
+    onclick: () => onpick({ shape, base: symbolBase(shape), flat: true }),
+  }, symbolIcon(shape), el('span', { class: 'cap' }, symbolName(shape)));
+  const lib = symbolLibrary();
+  const link = (href, text) => el('a', { href, target: '_blank', rel: 'noreferrer' }, text);
   return [
-    section('Add a symbol',
-      toolbar(BUILTIN_SYMBOLS.map((s) => ({ id: s, label: { square: '■ Square', circle: '● Circle', triangle: '▲ Triangle' }[s] })), S.placing && S.placing.shape, (s) => {
-        if (s) arm(s); else { S.placing = null; refreshAll(); }
-      }),
+    ...(lib ? lib.groups.map((g) => section(g.name, el('div', { class: 'symgrid' }, ...g.symbols.map((s) => tile(s.id))))) : [section(null, note('Loading symbols…'))]),
+    section('Plain shapes', el('div', { class: 'symgrid' }, ...BUILTIN_SYMBOLS.map(tile))),
+    section('Your own',
       button('Upload your own…', async () => {
         const file = await pickFile('.stl,.3mf,.svg');
         if (!file) return;
@@ -692,53 +765,76 @@ function symbolHome() {
           if (ext === 'svg') base = baseFromSvg(await file.text());
           else if (ext === 'stl') base = baseFromSoup(parseSTL(await file.arrayBuffer()));
           else base = baseFromSoup(read3MF(await file.arrayBuffer()).soup);
-          S.placing = { shape: 'custom', base, name: file.name.replace(/\.[^.]+$/, '') };
-          refreshAll();
+          onpick({ shape: 'custom', base, flat: ext === 'svg', name: file.name.replace(/\.[^.]+$/, '') });
         });
-      }, 'wide', 'STL or 3MF (flat side down, Z up) or an SVG outline'),
-      note(S.placing ? 'Now click on the model where the symbol should go.' : 'Pick a symbol, then click on the model. It is laid flat on the surface, pointing up.')),
-    section('Existing symbols', note(S.objects.some((o) => o.type === 'symbol') ? 'Click a highlighted symbol in the view, or pick it in the list on the left.' : 'None yet.')),
+      }, 'wide', 'STL or 3MF (flat side down, Z up) or an SVG outline')),
+    el('p', { class: 'note credits' }, 'Symbols adapted from ', link('https://github.com/Certseeds/wh40k-icon', 'wh40k-icon'), ' (', link('https://creativecommons.org/licenses/by-nc-sa/4.0/', 'CC BY-NC-SA 4.0'),
+      ', so not for selling prints) and ', link('https://game-icons.net', 'game-icons.net'), ' (', link('https://creativecommons.org/licenses/by/3.0/', 'CC BY 3.0'), '). The badges belong to Games Workshop.'),
+  ];
+}
+
+function symbolHome() {
+  const armed = S.placing && S.placing.shape;
+  return [
+    section(null, note(S.placing ? 'Now click on the model where the symbol should go. Esc cancels.' : S.objects.some((o) => o.type === 'symbol')
+      ? 'Pick a symbol to add, or click one on the model to change it.' : 'Pick a symbol, then click on the model. It follows the surface, pointing up.')),
+    ...symbolPicker(armed, (def) => { S.placing = def.shape === armed && armed !== 'custom' ? null : def; refreshAll(); }),
   ];
 }
 
 function symbolPanel(o) {
-  const m = o.mesh;
-  const rebuild = () => { rebuildSymbol(o, S.model); vp.dirty(); };
+  if (S.swapping) {
+    return [
+      section(null, button('← Back', () => { S.swapping = false; refreshProps(); }, 'wide'), note('The new symbol keeps the place, size and turn of the old one.')),
+      ...symbolPicker(o.shape, (def) => { swapSymbol(o, def); S.swapping = false; refreshAll(); }),
+    ];
+  }
+  const m = o.mesh, up = vp.upLocal();
+  const rebuild = () => { rebuildSymbol(o, S.model); syncSymbolHandles(); vp.dirty(); };
+  const update = () => { rebuild(); refreshProps(); };
   const deg = (r) => round(r * 180 / Math.PI, 2);
+  const small = symbolLibrary() && symbolLibrary().groups.some((g) => g.symbols.some((s) => s.id === o.shape)) && symbolSize(o) < LIBRARY_MIN;
   return [
-    section('Move, rotate, scale',
-      toolbar([{ id: 'translate', label: 'Move', sticky: true }, { id: 'rotate', label: 'Rotate', sticky: true }, { id: 'scale', label: 'Scale', sticky: true }], S.symTool, (t) => { S.symTool = t; refreshGizmo(); refreshProps(); }),
-      xyz('Position', m.position.toArray(), (v) => { m.position.fromArray(v); rebuild(); }, { unit: 'mm' }),
-      xyz('Rotation', [deg(m.rotation.x), deg(m.rotation.y), deg(m.rotation.z)], (v) => { m.rotation.set(v[0] * Math.PI / 180, v[1] * Math.PI / 180, v[2] * Math.PI / 180); rebuild(); }, { unit: '°', step: 1 }),
-      xyz('Size', [m.scale.x * o.ext[0], m.scale.y * o.ext[1], m.scale.z * o.ext[2]], (v, i) => {
+    section('Symbol',
+      el('div', { class: 'btnrow' },
+        button('Swap', () => { S.swapping = true; refreshProps(); }, '', 'Choose other artwork and keep the place, size and turn'),
+        button('Duplicate', () => duplicateSymbol(o)),
+        button('Mirror', () => { o.base = mirrorBase(o.base); rebuild(); }, '', 'Swap left and right')),
+      el('div', { class: 'btnrow' },
+        button('Centre', () => { symDrag.centre(o); update(); }, '', 'Put it in the middle of the side it is on'),
+        button('Straighten', () => { setSymbolTurn(o, up, 0); update(); }, '', 'Point it straight up again'))),
+    section('Placement',
+      num('Size', symbolSize(o), (v) => {
+        const k = v / symbolSize(o);
+        m.scale.set(m.scale.x * k, m.scale.y * k, o.flat ? m.scale.z : m.scale.z * k);
+        update();
+      }, { min: 0.1, unit: 'mm', title: 'Longest side' }),
+      small && el('p', { class: 'info warn' }, `Below ${LIBRARY_MIN} mm the finest lines of this symbol may not print.`),
+      num('Turn', symbolTurn(o, up), (v) => { setSymbolTurn(o, up, v); update(); }, { step: 1, unit: '°', title: 'Clockwise, away from pointing up' }),
+      num('Extends out', o.ext[2] * m.scale.z, (v) => { m.scale.z = v / o.ext[2]; update(); }, { min: 0.01, unit: 'mm', step: 0.01, title: 'How far the symbol stands out from the surface' }),
+      num('Extends in', o.embed, (v) => { o.embed = v; rebuild(); }, { min: 0, unit: 'mm', step: 0.01, title: 'How far the base reaches into the model' })),
+    section('Tool',
+      toolbar([{ id: 'drag', label: 'Drag', title: 'Drag it over the surface; pull the corner to size and turn it', sticky: true }, { id: 'translate', label: 'Move', sticky: true }, { id: 'rotate', label: 'Rotate', sticky: true }, { id: 'scale', label: 'Scale', sticky: true }], S.symTool, (t) => { S.symTool = t; refreshGizmo(); refreshProps(); refreshHint(); }),
+      S.symTool === 'drag' && note('Drag the symbol to slide it over the model. Pull its gold corner to size and turn it. It settles on the blue middle lines and on every 45°; hold Alt to stop that.'),
+      S.symTool !== 'drag' && xyz('Position', m.position.toArray(), (v) => { m.position.fromArray(v); rebuild(); }, { unit: 'mm' }),
+      S.symTool !== 'drag' && xyz('Rotation', [deg(m.rotation.x), deg(m.rotation.y), deg(m.rotation.z)], (v) => { m.rotation.set(v[0] * Math.PI / 180, v[1] * Math.PI / 180, v[2] * Math.PI / 180); rebuild(); }, { unit: '°', step: 1 }),
+      S.symTool !== 'drag' && xyz('Size', [m.scale.x * o.ext[0], m.scale.y * o.ext[1], m.scale.z * o.ext[2]], (v, i) => {
         const want = ['x', 'y', 'z'].map((a, k) => Math.max(1e-4, v[k]) / o.ext[k]);
         if (S.uniform) {
           const r = want[i] / m.scale.getComponent(i);
           m.scale.multiplyScalar(r);
         } else m.scale.fromArray(want);
-        rebuild();
-        refreshProps();
+        update();
       }, { unit: 'mm', min: 0.001 }),
-      check('Keep proportions', S.uniform, (v) => { S.uniform = v; })),
+      S.symTool !== 'drag' && check('Keep proportions', S.uniform, (v) => { S.uniform = v; })),
     section('Fit to the surface',
-      check('Warp to the surface', o.warped, (v) => { o.warped = v; rebuild(); }),
-      note('Bends the symbol so it follows the model underneath it. It re-fits whenever you move it.'),
-      button('Snap onto the surface', () => {
-        const hit = S.model.closest(m.position);
-        if (!hit) return;
-        m.position.copy(hit.point);
-        m.quaternion.copy(surfaceQuaternion(S.model.normal(hit.tri), vp.upLocal()));
-        rebuild();
-        refreshProps();
-      }, 'wide', 'Moves the symbol to the nearest point on the model and lays it flat'),
-      num('Extends in', o.embed, (v) => { o.embed = v; rebuild(); }, { min: 0, unit: 'mm', step: 0.01, title: 'How far the base reaches into the model' })),
+      check('Warp to the surface', o.warped, (v) => { o.warped = v; rebuild(); }, 'Bends the symbol so it follows the model underneath it'),
+      button('Snap onto the surface', () => { symDrag.settle(o); update(); }, 'wide', 'Moves the symbol to the nearest point on the model and lays it flat')),
     section('Manual warp',
       num('Bend across', o.bendX, (v) => { o.bendX = v; rebuild(); }, { step: 1, min: -350, max: 350, unit: '°', title: 'Curls the symbol left-to-right. Negative bends the other way.' }),
       num('Bend up-down', o.bendY, (v) => { o.bendY = v; rebuild(); }, { step: 1, min: -350, max: 350, unit: '°' }),
       note('Use these when you want a curve the surface does not give you.')),
-    section(null,
-      button('Duplicate symbol', () => duplicateSymbol(o), 'wide'),
-      button('Delete symbol', () => removeObject(o), 'wide danger')),
+    section(null, button('Delete symbol', () => removeObject(o), 'wide danger')),
   ];
 }
 
@@ -935,6 +1031,11 @@ app.addEventListener('pointerdown', (ev) => {
   down = { x: ev.clientX, y: ev.clientY, button: ev.button, used: false };
   if (ev.button !== 0 || ev.altKey) return;
   if (vp.gizmo.object && vp.gizmo.axis) { down.used = true; return; }
+  if (S.mode === 'symbol' && !S.placing && symDrag.down(ev)) {
+    down.used = true;
+    vp.orbit.enabled = false;
+    return;
+  }
   const o = selected();
   if (S.mode !== 'lettering' || !o || o.type !== 'region' || !S.tool) return;
   const erase = S.brush.erase !== ev.shiftKey;
@@ -959,6 +1060,7 @@ app.addEventListener('pointerdown', (ev) => {
 
 window.addEventListener('pointermove', (ev) => {
   if (!S.model) return;
+  if (symDrag.grab) { symDrag.move(ev); return; }
   if (stroke) {
     const dx = ev.clientX - stroke.x, dy = ev.clientY - stroke.y;
     const steps = Math.min(24, Math.max(1, Math.ceil(Math.hypot(dx, dy) / 6)));
@@ -971,6 +1073,7 @@ window.addEventListener('pointermove', (ev) => {
   }
   if (ev.target === canvas && !lasso && !ev.buttons) {
     updateBrushCursor(ev);
+    if (S.mode === 'symbol') symDrag.hover(ev);
     if (hullGroup) {
       const hit = vp.pick(ev, hullGroup.children);
       const mesh = hit ? hit.object : null;
@@ -984,8 +1087,10 @@ window.addEventListener('pointermove', (ev) => {
   } else if (stroke) updateBrushCursor(ev);
 });
 
+window.addEventListener('pointercancel', () => { if (symDrag.grab) { symDrag.end(); down = null; vp.orbit.enabled = true; } });
 window.addEventListener('pointerup', (ev) => {
   vp.orbit.enabled = !vp.gizmo.dragging;
+  if (symDrag.grab) { symDrag.end(); down = null; return; }
   const d = down;
   down = null;
   if (stroke || lasso) {
@@ -1036,16 +1141,12 @@ function handleClick(ev) {
     }
   } else if (S.mode === 'symbol') {
     if (S.placing) {
-      const hit = pickModel(ev);
-      if (!hit) return;
-      const n = S.model.normal(hit.tri);
-      const sym = addSymbol(S.placing, hit.local, surfaceQuaternion(n, vp.upLocal()));
-      select(sym);
+      const g = symDrag.ghost;
+      if (!g || !symDrag.moveGhost(ev)) return;
+      select(addSymbol(S.placing, g.mesh.position, g.mesh.quaternion, g.mesh.scale));
       return;
     }
-    const hit = vp.pick(ev, S.objects.filter((x) => x.type === 'symbol').map((x) => x.mesh));
-    const sym = hit && S.objects.find((x) => x.mesh === hit.object);
-    if (sym && sym !== o) select(sym);
+    if (o && !symDrag.symbolAt(ev)) select(null); // pressing a symbol already selected it
   } else if (S.mode === 'object' && S.objTool === 'lay') {
     if (S.facet) {
       const hit = pickModel(ev);
@@ -1064,6 +1165,7 @@ window.addEventListener('keydown', (ev) => {
     if (typing && !S.editor) { ev.target.blur(); return; }
     if (S.editor) { S.editor = false; refreshProps(); }
     else if (S.placing) { S.placing = null; refreshAll(); }
+    else if (S.swapping) { S.swapping = false; refreshAll(); }
     else if (S.tool) { S.tool = null; refreshAll(); }
     else if (S.mode === 'object' && S.objTool === 'lay') { S.objTool = 'rotate'; refreshAll(); }
     else if (S.sel !== null) select(null);
@@ -1137,7 +1239,7 @@ function saveProject() {
         files[`sym_${o.id}_idx.bin`] = bytes(o.base.idx);
         return {
           type: o.type, id: o.id, name: o.name, shape: o.shape, position: o.mesh.position.toArray(), quaternion: o.mesh.quaternion.toArray(),
-          scale: o.mesh.scale.toArray(), embed: o.embed, bendX: o.bendX, bendY: o.bendY, warped: o.warped,
+          scale: o.mesh.scale.toArray(), embed: o.embed, bendX: o.bendX, bendY: o.bendY, warped: o.warped, flat: o.flat,
         };
       }
       const base = { type: o.type, id: o.id, name: o.name, chars: packChars(o.chars), settings: o.settings, generated: o.generated };
@@ -1180,7 +1282,7 @@ async function loadProject(project) {
     for (const d of json.objects || []) {
       if (d.type === 'symbol') {
         const base = { pos: typed(Float32Array, files[`sym_${d.id}_pos.bin`]), idx: typed(Uint32Array, files[`sym_${d.id}_idx.bin`]) };
-        const o = addSymbol({ shape: d.shape, base, name: d.name, params: { embed: d.embed, bendX: d.bendX, bendY: d.bendY, warped: d.warped } },
+        const o = addSymbol({ shape: d.shape, base, name: d.name, params: { flat: !!d.flat, embed: d.embed, bendX: d.bendX, bendY: d.bendY, warped: d.warped } },
           new THREE.Vector3().fromArray(d.position), new THREE.Quaternion().fromArray(d.quaternion), new THREE.Vector3().fromArray(d.scale));
         o.id = d.id;
         continue;
@@ -1291,6 +1393,7 @@ for (const grip of document.querySelectorAll('.grip')) {
   });
 }
 
+loadSymbolLibrary().then(() => { if (S.model) { refreshProps(); refreshList(); } }).catch((err) => { console.error(err); toast(err.message, 8000); });
 loadBuiltinFonts().catch((err) => {
   console.error(err);
   toast('The fonts could not be loaded. Open the tool through a web server (see the README), not as a local file.', 12000);

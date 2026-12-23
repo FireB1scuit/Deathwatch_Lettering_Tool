@@ -42,7 +42,10 @@ All paths are relative, and every library and font is vendored in `src/vendor` a
   - *Region*: paint an area with the brush (round, square, triangle, single face), the bucket (flood fill limited by angle) or the lasso. Shift erases. Press **Auto-fill** to fill it with litany words, or **Edit text** to type your own and set bold, italic or strike-through on the selected part.
   - *Text line*: click a point on the model and one line of text is placed there.
   - Letter size, spacing, how far the letters stand out and reach in, edge gaps, rotation and alignment are typed in on the right.
-- **Symbols mode**: pick a square, circle or triangle (or upload an STL, 3MF or SVG) and click on the model. Move, rotate and scale it with the handles or exact values, duplicate it, bend it by hand, or tick **Warp to the surface**.
+- **Symbols mode**: pick one of 47 Inquisition and Deathwatch symbols, a plain shape, or your own STL, 3MF or SVG, then click on the model.
+  - Drag a symbol to slide it over the surface; it follows the curve and stays upright. Pull its gold corner to size and turn it. Blue middle lines show while you drag, and the symbol settles on them and on every 45° (hold Alt to stop that).
+  - *Swap* changes the artwork and keeps the place, size and turn. *Centre*, *Straighten*, *Mirror* and *Duplicate* do what they say.
+  - Size, turn and height can be typed in, and the *Move*, *Rotate* and *Scale* handles are still there for exact work. Turn off **Warp to the surface** for a rigid symbol, or bend it by hand.
 - **Main object mode**: rotate the model with the wheels or exact angles, or use **Lay on face** to put a side on the ground. The model always stays centred.
 - **Export** (top right): a 3MF with the model, each lettering item and each symbol as separate parts of one object, or a single STL.
 - **Save project**: a `.3mf` that opens in Bambu Studio as an assembly and can be dropped back into this tool to keep working.
@@ -51,6 +54,10 @@ All paths are relative, and every library and font is vendored in `src/vendor` a
 ### Fonts
 
 Rockwell cannot be shipped with the tool for licence reasons, so the default is Rokkitt, an open slab serif in the same style. To use the real Rockwell, press **Rockwell from this PC** in the Letters section (Chrome and Edge), or **Upload font** and pick the `.ttf` files yourself. Uploaded fonts are stored inside saved projects.
+
+### Changing the symbol library
+
+[`tools/symbols/symbols.txt`](tools/symbols/symbols.txt) lists every symbol and how it is put together. `render.mjs` draws the source artwork and `build.py` widens lines and gaps that are too thin to print and writes `src/assets/symbols.json`. Each script explains how to run it. The app itself needs neither.
 
 ## Code layout
 
@@ -62,9 +69,17 @@ Rockwell cannot be shipped with the tool for licence reasons, so the default is 
 | `src/js/model.js`, `src/js/meshprep.js` | Working mesh: welding, subdivision, adjacency, painting |
 | `src/js/unfold.js` | Flattens a patch of surface and maps flat shapes back onto it |
 | `src/js/text.js`, `src/js/lettering.js` | Fonts, glyph meshes, line layout, letter solids |
-| `src/js/symbols.js` | Symbol shapes, bending and surface warp |
+| `src/js/symbols.js` | Symbol library and shapes, bending and surface warp |
+| `src/js/symboldrag.js` | Dragging, sizing and turning symbols on the model, middle lines, placing preview |
+| `src/assets/symbols.json` | The symbol library, made by `tools/symbols` |
 | `src/js/io.js` | STL and 3MF reading and writing |
 
 Third-party code: [three.js](https://threejs.org) (MIT), [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh) (MIT), [opentype.js](https://opentype.js.org) (MIT). Fonts: Rokkitt, Cinzel and Roboto Condensed (see the licence files in `src/fonts`).
+
+Symbols:
+
+- The Inquisition, Deathwatch, chamber militant and Imperial badges are adapted from [Certseeds/wh40k-icon](https://github.com/Certseeds/wh40k-icon) (drawings by shitake, farvig and 夜行漫记), licensed [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). `src/assets/symbols.json` is shared under the same licence, so prints that use them are not for selling.
+- The other symbols are adapted from [game-icons.net](https://game-icons.net) and its artists, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
+- "Ordo Xenos", "Ordo Hereticus" and the shields, seals and combinations are this project's own arrangements, not official artwork. The badges are trademarks of Games Workshop.
 
 This is an unofficial fan-made tool and is not affiliated with Games Workshop.

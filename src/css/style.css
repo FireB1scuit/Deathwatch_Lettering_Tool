@@ -180,6 +180,22 @@ input.axis-z { border-left: 3px solid #3f82e6; }
 .tool.f-b { font-weight: 800; }
 .tool.f-i { font-style: italic; }
 .tool.f-s { text-decoration: line-through; }
+/* symbol library */
+.symgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 4px; }
+.symtile {
+  display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; padding: 7px 3px 5px; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 3px; background: #0f1113; color: var(--steel-hi);
+}
+.symtile:hover { border-color: var(--steel-lo); background: #191c20; }
+.symtile.on { background: linear-gradient(var(--red-hi), var(--red)); border-color: #2a0705; color: #fff; }
+.symtile:focus-visible { outline: 2px solid var(--brass-hi); outline-offset: -1px; }
+.symtile .symico svg { width: 42px; height: 42px; }
+.symtile .cap { font-size: 11px; line-height: 1.15; text-align: center; color: var(--steel); }
+.symtile.on .cap { color: inherit; }
+.symico, .symico svg { display: block; }
+.item .symico svg { width: 16px; height: 16px; }
+.credits { font-size: 12px; }
+.credits a { color: var(--steel); }
 .note { margin: 4px 0 8px; font-size: 13px; line-height: 1.4; color: var(--steel-lo); }
 .info { margin: 6px 0 0; font-size: 13px; line-height: 1.4; color: var(--steel); }
 .info.warn { color: #ff9d8f; font-weight: 700; }

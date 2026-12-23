@@ -61,6 +61,7 @@ export class Viewport {
       addon: std({ color: ADDON }), // a touch lighter so letters read against the model
       hint: std({ color: ADDON, emissive: 0x6b5318, emissiveIntensity: 0.55 }), // selectable
       selected: std({ color: ADDON, emissive: 0x8a1a14, emissiveIntensity: 0.7 }),
+      ghost: std({ color: ADDON, emissive: 0x6b5318, emissiveIntensity: 0.5, transparent: true, opacity: 0.7 }), // waiting to be placed
     };
 
     this.orbit = new OrbitControls(this.camera, canvas);
@@ -75,6 +76,8 @@ export class Viewport {
     this.raycaster.firstHitOnly = true;
     this.pointer = new THREE.Vector2();
     this.diag = 50;
+    this.height = 0; // of the model as it stands on the ground
+    this.beforeRender = null;
     this._dirty = true;
 
     new ResizeObserver(() => this.resize()).observe(canvas.parentElement);
@@ -84,6 +87,7 @@ export class Viewport {
       if (!this._dirty) return;
       this._dirty = false;
       this.fill.position.copy(this.camera.position);
+      if (this.beforeRender) this.beforeRender();
       this.renderer.render(this.scene, this.camera);
     };
     loop();
@@ -138,15 +142,16 @@ export class Viewport {
     const root = this.root;
     const pos = model.pos;
     const m = new THREE.Matrix4().makeRotationFromQuaternion(root.quaternion).elements;
-    let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity;
+    let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
     for (let i = 0; i < pos.length; i += 3) {
       const x = m[0] * pos[i] + m[4] * pos[i + 1] + m[8] * pos[i + 2];
       const y = m[1] * pos[i] + m[5] * pos[i + 1] + m[9] * pos[i + 2];
       const z = m[2] * pos[i] + m[6] * pos[i + 1] + m[10] * pos[i + 2];
       if (x < minX) minX = x; if (x > maxX) maxX = x;
       if (y < minY) minY = y; if (y > maxY) maxY = y;
-      if (z < minZ) minZ = z;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
     }
+    this.height = maxZ - minZ;
     root.position.set(-(minX + maxX) / 2, -(minY + maxY) / 2, -minZ);
     root.updateMatrixWorld(true);
     this.dirty();
