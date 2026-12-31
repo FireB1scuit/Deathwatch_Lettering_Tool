@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Deathwatch Lettering Tool</title>
   <meta name="description" content="Paint a region on any miniature and fill it with raised Deathwatch litany lettering and symbols, ready to print.">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect width=%2716%27 height=%2716%27 rx=%273%27 fill=%27%2310151d%27/%3E%3Cpath d=%27M3 4h10v2H9v7H7V6H3z%27 fill=%27%23b7c0ca%27/%3E%3C/svg%3E">
+  <link rel="icon" href="toolbox/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="toolbox/theme.css">
   <link rel="stylesheet" href="css/style.css">
   <script type="importmap">
   {
@@ -19,6 +20,7 @@
   </script>
 </head>
 <body>
+  <toolbox-banner current="lettering" new-tab></toolbox-banner>
   <main id="app">
     <aside id="left" aria-label="Scene">
       <div class="panel-body" id="scene-list"></div>
@@ -27,10 +29,11 @@
     </aside>
 
     <header id="topbar">
-      <h1><span class="logo-ph" title="Logo placeholder">Logo</span>Deathwatch Lettering</h1>
+      <toolbox-button current="lettering" new-tab></toolbox-button>
+      <h1 class="tb-title"><toolbox-logo tool="lettering"></toolbox-logo>Deathwatch Lettering</h1>
       <div id="exportbox">
         <button type="button" class="btn" id="btn-save" title="Save the scene as a .3mf project you can reopen here or import into Bambu Studio">Save project</button>
-        <button type="button" class="btn silver" id="btn-export" title="Export the finished model">Export</button>
+        <button type="button" class="btn primary" id="btn-export" title="Export the finished model">Export</button>
         <div id="export-menu" hidden>
           <button type="button" data-fmt="3mf">3MF, as an assembly of parts</button>
           <button type="button" data-fmt="stl">STL, as a single file</button>
@@ -58,10 +61,11 @@
   </main>
 
   <div id="start">
+    <toolbox-button current="lettering" new-tab></toolbox-button>
     <div class="start-arm"><div class="litany" aria-hidden="true"></div></div>
     <img class="start-pad" src="assets/start-pad.webp" alt="A shoulder pad covered in raised litany lettering around a Deathwatch symbol, made with this tool">
     <div class="start-main">
-      <span class="logo-ph" title="Logo placeholder">Logo</span>
+      <toolbox-logo tool="lettering"></toolbox-logo>
       <h2>Deathwatch Lettering</h2>
       <p class="tagline">Cover any shoulder pad in raised litany script and symbols, then download it ready to print.</p>
       <div id="dropzone">
@@ -90,6 +94,7 @@
   <div id="dropveil" hidden>Drop to open</div>
   <div id="toast" hidden></div>
 
+  <script type="module" src="toolbox/toolbox.js"></script>
   <script type="module" src="js/main.js"></script>
 </body>
 </html>
