@@ -158,22 +158,6 @@ function leaveStart() {
   setTimeout(() => { start.hidden = true; }, 600);
 }
 
-function remesh(detail) {
-  return busy('Re-meshing…', () => {
-    const fine = subdivide(S.source.pos, S.source.idx, detail, MAX_TRIS);
-    S.detail = detail;
-    for (const o of S.objects) {
-      if (o.type !== 'region') continue;
-      if (o.mesh) { vp.root.remove(o.mesh); o.mesh.geometry.dispose(); o.mesh = null; }
-      o.geo = null; o.generated = false; o.stale = false; o.info = null;
-    }
-    hideHull();
-    buildModel(fine.pos, fine.idx);
-    for (const o of S.objects) if (o.type === 'symbol') rebuildSymbol(o, S.model);
-    refreshAll();
-  });
-}
-
 // ------------------------------------------------------------ objects
 
 function nextRid() {
@@ -953,7 +937,6 @@ function objectPanel() {
     refreshProps();
   });
   const size = S.model.geometry.boundingBox.getSize(new THREE.Vector3());
-  let detail = S.detail;
   return [
     section('Orientation',
       toolbar([{ id: 'rotate', label: 'Rotate', sticky: true }, { id: 'lay', label: 'Lay on face', sticky: true }], S.objTool, (t) => { S.objTool = t; refreshAll(); }),
@@ -967,13 +950,7 @@ function objectPanel() {
       button('Reset orientation', () => { root.quaternion.identity(); vp.recenter(S.model); refreshProps(); }, 'wide'),
       note('The model always stays centred on the plate, resting on the ground.')),
     section('Model',
-      el('p', { class: 'info' }, `${round(size.x, 1)} × ${round(size.y, 1)} × ${round(size.z, 1)} mm · ${S.model.T.toLocaleString()} triangles`),
-      num('Paint detail', detail, (v) => { detail = v; }, { min: 0.005, step: 0.01, digits: 3, unit: 'mm', title: 'Largest triangle edge of the working mesh. Smaller = finer region edges, slower.' }),
-      button('Apply paint detail', async () => {
-        const painted = S.objects.some((o) => o.type === 'region' && S.model.countRegion(o.rid));
-        if (painted && !(await modal('Re-mesh the model?', 'Painted regions are cleared when the paint detail changes. Text lines and symbols are kept.', [{ label: 'Cancel', value: false }, { label: 'Re-mesh', value: true, primary: true }]))) return;
-        remesh(detail);
-      }, 'wide')),
+      el('p', { class: 'info' }, `${round(size.x, 1)} × ${round(size.y, 1)} × ${round(size.z, 1)} mm · ${S.model.T.toLocaleString()} triangles`)),
   ];
 }
 
