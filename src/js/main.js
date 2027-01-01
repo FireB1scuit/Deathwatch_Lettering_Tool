@@ -51,6 +51,7 @@ const symDrag = new SymbolDrag(vp, {
   selected: () => { const o = selected(); return S.mode === 'symbol' && o && o.type === 'symbol' ? o : null; },
   tool: () => S.symTool,
   select: (o) => select(o),
+  ghostScale: (o) => newSymbolScale(o.def), // the size a symbol waiting to be placed starts at
   moved: (o) => { followSymbols(); $('hint').textContent = `${round(symbolSize(o))} mm · turned ${Math.round(symbolTurn(o, vp.upLocal()))}° · hold Alt to stop snapping`; },
   done: () => { refreshProps(); refreshHint(); },
 });
@@ -226,8 +227,29 @@ function symbolTitle(def) {
   return name;
 }
 
+// How tall the model stands as it is turned now: the spread of its points
+// along the way up. Kept until the model or its orientation changes.
+const heightCache = { model: null, up: new THREE.Vector3(), h: 0 };
+function modelHeight() {
+  const up = vp.upLocal(), c = heightCache;
+  if (c.model !== S.model || c.up.distanceToSquared(up) > 1e-12) {
+    const p = S.model.geometry.attributes.position.array;
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < p.length; i += 3) {
+      const h = p[i] * up.x + p[i + 1] * up.y + p[i + 2] * up.z;
+      if (h < lo) lo = h;
+      if (h > hi) hi = h;
+    }
+    c.model = S.model; c.up.copy(up); c.h = hi > lo ? hi - lo : 0;
+  }
+  return c.h;
+}
+
+// A new symbol starts half as tall as the model, but never so small that
+// library artwork won't print, nor much wider than the model itself.
 function newSymbolScale(def) {
-  const d = S.model.diag, k = Math.min(d * 0.3, Math.max(5, d * 0.14));
+  const d = S.model.diag;
+  const k = THREE.MathUtils.clamp(modelHeight() * 0.5 || d * 0.14, Math.min(Math.max(LIBRARY_MIN, d * 0.05), d * 0.5), d * 0.5);
   if (!def.flat) return new THREE.Vector3(k, k, k);
   const height = Math.min(d * 0.02, Math.max(0.35, d * 0.006)); // flat artwork stands out a fixed, small amount
   return new THREE.Vector3(k, k, height / symbolExtents(def.base)[2]);

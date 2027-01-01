@@ -45,6 +45,7 @@ All paths are relative, and every library and font is vendored in `src/vendor` a
   - Letters keep clear of symbols: they are laid out again whenever a symbol is placed, moved or deleted. Set the distance with **Gap to symbols** under Spacing, or turn off **Go round symbols** there.
   - Letter size, spacing, how far the letters stand out and reach in, edge gaps, rotation and alignment are typed in on the right.
 - **Symbols**: pick one of 47 Inquisition and Deathwatch symbols, a plain shape, or your own STL, 3MF or SVG, then click on the model.
+  - A new symbol starts half as tall as the model stands, measured up from the way the model is turned. It never starts below 4 mm (the smallest size library artwork prints at) or wider than half the model's diagonal.
   - Drag a symbol to slide it over the surface; it follows the curve and stays upright. Pull its gold corner to size and turn it. Blue middle lines show while you drag, and the symbol settles on them and on every 45° (hold Alt to stop that).
   - *Swap* changes the artwork and keeps the place, size and turn. *Centre*, *Straighten*, *Mirror* and *Duplicate* do what they say.
   - Size, turn and height can be typed in, and the *Move*, *Rotate* and *Scale* handles are still there for exact work. Turn off **Warp to the surface** for a rigid symbol, or bend it by hand.

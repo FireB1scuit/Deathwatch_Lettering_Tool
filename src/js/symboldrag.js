@@ -359,6 +359,8 @@ export class SymbolDrag {
 
   moveGhost(at) {
     const o = this.ghost;
+    const scale = this.on.ghostScale && this.on.ghostScale(o); // follows the model being turned
+    if (scale) o.mesh.scale.copy(scale);
     o.mesh.quaternion.copy(surfaceQuaternion(symbolNormal(o), this.up())); // a new symbol always starts upright
     const ok = this.seat(o, at, !at.altKey);
     if (ok && isPole(symbolNormal(o), this.up())) { setSymbolTurn(o, this.up(), 0); rebuildSymbol(o, this.on.model()); }
