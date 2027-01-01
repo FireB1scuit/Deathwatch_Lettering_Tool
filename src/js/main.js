@@ -226,8 +226,15 @@ function symbolTitle(def) {
   return name;
 }
 
+// How tall the model stands: its extent along the way up.
+function modelHeight() {
+  const box = S.model.geometry.boundingBox, s = box.getSize(new THREE.Vector3()), up = vp.upLocal();
+  return Math.abs(up.x) * s.x + Math.abs(up.y) * s.y + Math.abs(up.z) * s.z;
+}
+
+// A new symbol starts half as tall as the model.
 function newSymbolScale(def) {
-  const d = S.model.diag, k = Math.min(d * 0.3, Math.max(5, d * 0.14));
+  const d = S.model.diag, k = modelHeight() * 0.5 || d * 0.14;
   if (!def.flat) return new THREE.Vector3(k, k, k);
   const height = Math.min(d * 0.02, Math.max(0.35, d * 0.006)); // flat artwork stands out a fixed, small amount
   return new THREE.Vector3(k, k, height / symbolExtents(def.base)[2]);
