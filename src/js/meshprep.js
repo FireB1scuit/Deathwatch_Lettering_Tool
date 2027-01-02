@@ -37,10 +37,15 @@ export function weldSoup(soup) {
 }
 
 // Split every edge longer than maxLen until none are left (crack free, the
-// midpoint of a shared edge is shared).
-export function subdivide(posIn, idxIn, maxLen, maxTris = Infinity, maxPasses = 12) {
+// midpoint of a shared edge is shared). lenAt(x, y, z, half), if given, is
+// the wanted edge length near the middle of an edge, half its length away at
+// most (Infinity: leave it); the
+// shorter of it and maxLen counts. parent: the input triangle each output
+// triangle came from.
+export function subdivide(posIn, idxIn, maxLen, maxTris = Infinity, maxPasses = 12, lenAt = null) {
   const pos = Array.from(posIn);
   let idx = idxIn;
+  let parent = null; // null = identity
   const L2 = maxLen * maxLen;
   for (let pass = 0; pass < maxPasses; pass++) {
     if (idx.length / 3 > maxTris) break;
@@ -48,7 +53,12 @@ export function subdivide(posIn, idxIn, maxLen, maxTris = Infinity, maxPasses = 
     const mids = new Map();
     const mid = (a, b) => {
       const dx = pos[a * 3] - pos[b * 3], dy = pos[a * 3 + 1] - pos[b * 3 + 1], dz = pos[a * 3 + 2] - pos[b * 3 + 2];
-      if (dx * dx + dy * dy + dz * dz <= L2) return -1;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 <= L2) {
+        if (!lenAt) return -1;
+        const l = lenAt((pos[a * 3] + pos[b * 3]) / 2, (pos[a * 3 + 1] + pos[b * 3 + 1]) / 2, (pos[a * 3 + 2] + pos[b * 3 + 2]) / 2, Math.sqrt(d2) / 2);
+        if (d2 <= l * l) return -1;
+      }
       const key = a < b ? a * V + b : b * V + a;
       let m = mids.get(key);
       if (m === undefined) {
@@ -59,10 +69,12 @@ export function subdivide(posIn, idxIn, maxLen, maxTris = Infinity, maxPasses = 
       return m;
     };
     const out = [];
+    const par = [];
     // p-q and q-r are split
     const two = (p, q, r, mpq, mqr) => out.push(mpq, q, mqr, p, mpq, mqr, p, mqr, r);
     for (let t = 0; t < idx.length; t += 3) {
       const a = idx[t], b = idx[t + 1], c = idx[t + 2];
+      const before = out.length;
       const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a);
       const k = (ab >= 0 ? 1 : 0) + (bc >= 0 ? 2 : 0) + (ca >= 0 ? 4 : 0);
       switch (k) {
@@ -75,11 +87,15 @@ export function subdivide(posIn, idxIn, maxLen, maxTris = Infinity, maxPasses = 
         case 5: two(c, a, b, ca, ab); break;
         default: out.push(a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca);
       }
+      const from = parent ? parent[t / 3] : t / 3;
+      for (let k = before; k < out.length; k += 3) par.push(from);
     }
     if (!mids.size) break;
     idx = Uint32Array.from(out);
+    parent = Uint32Array.from(par);
   }
-  return { pos: new Float32Array(pos), idx: idx instanceof Uint32Array ? idx : Uint32Array.from(idx) };
+  if (!parent) { parent = new Uint32Array(idx.length / 3); for (let t = 0; t < parent.length; t++) parent[t] = t; }
+  return { pos: new Float32Array(pos), idx: idx instanceof Uint32Array ? idx : Uint32Array.from(idx), parent };
 }
 
 // adjacency (neighbour across edge k -> k+1), face normals, centroids,

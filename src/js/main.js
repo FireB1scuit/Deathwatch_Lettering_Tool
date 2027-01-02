@@ -11,6 +11,7 @@ import { SymbolDrag } from './symboldrag.js';
 import { parseSTL, read3MF, write3MF, writeSTL, download, bytes, u8 } from './io.js';
 import { PRESETS, LITANY } from './presets.js';
 import { flatPlate } from './testmodels.js';
+import { DAMAGE_DEFAULTS, damageDefaults, DAMAGE_KINDS, hasDamage, countOn, surfaceArea, buildWorn, keepClearOf } from './damage.js';
 import { el, section, fold, row, note, button, num, xyz, check, select as selectBox, toolbar, round, pickFile } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -44,6 +45,8 @@ const S = {
   limit: 20, // characters in a text line
   autoBold: true,
   autoUpdate: true,
+  damage: { ...DAMAGE_DEFAULTS }, // battle damage settings
+  worn: null, // what the last damage build made: { counts, area, simplified, tris }
 };
 const symDrag = new SymbolDrag(vp, {
   model: () => S.model,
@@ -141,6 +144,8 @@ async function loadSoup(soup, name, turned = false) {
     clearObjects();
     hideHull();
     buildModel(fine.pos, fine.idx);
+    S.damage = damageDefaults(S.model.diag);
+    S.worn = null;
     S.name = name.replace(/\.[^.]+$/, '') || 'model';
     vp.root.quaternion.identity();
     vp.recenter(S.model);
@@ -297,6 +302,17 @@ function duplicateSymbol(o) {
   select(copy);
 }
 
+// a symbol's points in model space, as it is placed now
+function symbolPositions(o) {
+  o.mesh.updateMatrix();
+  const src = o.local, pos = new Float32Array(src.length), v = new THREE.Vector3();
+  for (let i = 0; i < src.length; i += 3) {
+    v.set(src[i], src[i + 1], src[i + 2]).applyMatrix4(o.mesh.matrix);
+    pos[i] = v.x; pos[i + 1] = v.y; pos[i + 2] = v.z;
+  }
+  return pos;
+}
+
 function removeObject(o) {
   if (o.type === 'region') {
     const tris = [];
@@ -306,6 +322,7 @@ function removeObject(o) {
   disposeObject(o);
   S.objects = S.objects.filter((x) => x !== o);
   if (S.sel === o.id) { S.sel = null; S.tool = null; S.editor = false; S.swapping = false; }
+  if (o.type === 'symbol' || isLettering(o)) damageFollows();
   refreshAll();
 }
 
@@ -355,6 +372,7 @@ function followSymbols() {
   if (now === symbolState) return;
   symbolState = now;
   for (const o of S.objects) if (isLettering(o) && o.settings.avoid) changed(o);
+  damageFollows();
 }
 
 function generate(o) {
@@ -374,6 +392,7 @@ function generate(o) {
   o.stale = false;
   o.generated = true;
   refreshMaterials();
+  damageFollows();
   vp.dirty();
 }
 
@@ -438,6 +457,95 @@ function updateInfo(o) {
   if (fit && o.id === S.sel) renderEditorFit(fit, o);
 }
 
+// ------------------------------------------------------------ battle damage
+
+// Letters and symbols the damage keeps clear of, or null.
+function damageBlocker() {
+  if (!S.damage.keepClear) return null;
+  const sets = [];
+  for (const o of S.objects) {
+    if (isLettering(o) && o.geo) sets.push(o.geo.pos);
+    if (o.type === 'symbol' && o.local) sets.push(symbolPositions(o));
+  }
+  return keepClearOf(sets, S.damage.gap);
+}
+
+let damageTimer = 0, damageBusy = false, damageAgain = false;
+// Makes the damaged copy of the model again (or drops it when there is no damage).
+async function rebuildDamage() {
+  clearTimeout(damageTimer);
+  if (!S.model) return;
+  if (damageBusy) { damageAgain = true; return; }
+  if (!hasDamage(S.damage)) {
+    S.model.clearWorn();
+    S.worn = null;
+  } else {
+    damageBusy = true;
+    const model = S.model;
+    await busy('Adding battle damage…', () => {
+      const worn = buildWorn(model, S.damage, damageBlocker());
+      if (model !== S.model) return;
+      if (worn) {
+        model.setWorn(worn);
+        S.worn = { counts: worn.counts, area: worn.area, simplified: worn.simplified, tris: worn.idx.length / 3 };
+      } else {
+        model.clearWorn();
+        S.worn = { counts: { scratches: 0, dents: 0, bullets: 0 }, area: surfaceArea(model), simplified: false, tris: model.T };
+      }
+    });
+    damageBusy = false;
+  }
+  if (damageAgain) { damageAgain = false; return rebuildDamage(); }
+  if (S.mode === 'damage') { refreshList(); refreshFoot(); }
+  else refreshList();
+  vp.dirty();
+}
+
+// A damage setting changed: build again once the typing stops.
+function damageChanged() {
+  clearTimeout(damageTimer);
+  damageTimer = setTimeout(rebuildDamage, 250);
+  refreshList();
+}
+
+// Letters or symbols moved: the damage keeps clear of them, so it follows.
+function damageFollows() {
+  if (!S.model || !hasDamage(S.damage) || !S.damage.keepClear) return;
+  clearTimeout(damageTimer);
+  damageTimer = setTimeout(rebuildDamage, 400);
+}
+
+const DAMAGE_NAMES = { scratches: ['Scratches', 'scratch', 'scratches'], dents: ['Dents', 'dent', 'dents'], bullets: ['Bullet hits', 'bullet hit', 'bullet hits'] };
+
+function damageSummary() {
+  const d = S.damage;
+  if (!hasDamage(d)) return null;
+  return DAMAGE_KINDS.filter((k) => d[k] > 0).map((k) => `${DAMAGE_NAMES[k][0]} ${round(d[k], 2)}`).join(' · ') + ' per cm²';
+}
+
+function damagePanel() {
+  const d = S.damage, area = surfaceArea(S.model);
+  const set = (k, again = false) => (v) => { d[k] = v; damageChanged(); if (again) refreshProps(); };
+  const kind = (key, sizeKey, sizeLabel, more) => {
+    const [title, one] = DAMAGE_NAMES[key], n = countOn(d[key], area);
+    return section(title,
+      num(`${title} per cm²`, d[key], set(key, true), { min: 0, max: 50, step: 0.5, title: `How many ${DAMAGE_NAMES[key][2]} on each cm² of the model` }),
+      d[key] > 0 && note(`${n} on this model.`),
+      d[key] > 0 && num(`${one[0].toUpperCase() + one.slice(1)} ${sizeLabel}`, d[sizeKey], set(sizeKey), { min: 0.2, max: 60, step: 0.1, unit: 'mm', title: more || 'The average. Some are larger, some smaller.' }));
+  };
+  return [
+    section(null, note('Scratches, dents and bullet hits are carved into the model, spread evenly over its whole surface: so many per cm², so a large model gets more marks than a small one.')),
+    kind('scratches', 'scratchSize', 'length', 'The average. Some are longer, some shorter.'),
+    kind('dents', 'dentSize', 'width'),
+    kind('bullets', 'bulletSize', 'width'),
+    section('All damage',
+      num('Depth', d.depth, set('depth'), { min: 0.05, max: 1, step: 0.01, unit: 'mm', title: 'How deep the marks go. Never more than 40% of the wall under a mark.' }),
+      check('Keep clear of lettering and symbols', d.keepClear, (v) => { d.keepClear = v; damageChanged(); refreshProps(); }),
+      d.keepClear && num('Gap', d.gap, set('gap'), { min: 0, step: 0.1, unit: 'mm', title: 'Space left between a mark and the letters or symbols' }),
+      note('Letters and symbols are not damaged themselves.')),
+  ];
+}
+
 // ------------------------------------------------------------ selection / modes
 
 function select(o) {
@@ -456,7 +564,7 @@ function setMode(mode) {
   if (!S.model) return;
   S.mode = mode;
   const o = selected();
-  if (o && ((mode === 'symbol') !== (o.type === 'symbol') || mode === 'object')) S.sel = null;
+  if (o && ((mode === 'symbol') !== (o.type === 'symbol') || mode === 'object' || mode === 'damage')) S.sel = null;
   S.tool = null;
   S.placing = null;
   S.swapping = false;
@@ -552,6 +660,8 @@ function refreshHint() {
     else t = 'Add a region or a text line, or click an existing one. Esc steps back.';
   } else if (S.mode === 'symbol') {
     t = S.placing ? 'Click on the model to place the symbol. Hold Alt to stop snapping to the middle lines.' : o ? (S.symTool === 'drag' ? 'Drag the symbol over the model. Pull the gold corner to size and turn it. Esc deselects.' : 'Drag the arrows, wheels or handles, or type exact values. Esc deselects.') : 'Choose a symbol to add, or click a highlighted symbol to select it.';
+  } else if (S.mode === 'damage') {
+    t = hasDamage(S.damage) ? 'Change the amounts and sizes on the right. Shuffle the damage for another scatter.' : 'Set how many scratches, dents and bullet hits go on each cm² of the model.';
   } else t = S.objTool === 'lay' ? 'Click a face to lay it on the ground.' : 'Drag a wheel to rotate the model, or type exact angles.';
   $('hint').textContent = t;
 }
@@ -562,9 +672,10 @@ const ICONS = {
   region: '<svg viewBox="0 0 18 18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" d="M2.5 2.500h13v13h-13zM5 6.500h8M5 9h8M5 11.500h5"/></svg>',
   line: '<svg viewBox="0 0 18 18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M4 7V4.500h10V7M9 4.500v9M7 13.500h4"/></svg>',
   symbol: '<svg viewBox="0 0 18 18" aria-hidden="true"><path fill="currentColor" d="M9 2l7 7-7 7-7-7z"/></svg>',
+  damage: '<svg viewBox="0 0 18 18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" d="M3 4.500l5 3.500M4.500 11l7-6.500M10 13.500l4.500-2"/><circle cx="12.500" cy="12.500" r="1.700" fill="currentColor"/></svg>',
 };
 
-// The scene, in the same three parts as the three modes: each heading switches to its mode.
+// The scene, in the same parts as the modes: each heading switches to its mode.
 function refreshList() {
   const item = (o) => el('div', {
     class: 'item' + (o.id === S.sel ? ' on' : ''), role: 'button', tabIndex: 0,
@@ -586,7 +697,9 @@ function refreshList() {
     group('object', 'Model', null, [el('div', { class: 'item', onclick: () => setMode('object'), title: 'Turn the model or lay it on a face' },
       el('span', { class: 'ico', html: '<svg viewBox="0 0 18 18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" d="M2.500 14.500C2.500 7 5 2.500 9 2.500s6.500 4.500 6.500 12zM2.500 12h13"/></svg>' }), el('span', { class: 'name' }, S.name.replace(/_/g, ' ')))]),
     group('lettering', 'Lettering', [add('+ Region', 'Paint an area to fill with lines of letters', () => addRegion()), add('+ Text line', 'A line of words on a point, up to a number of characters', () => addLine())], S.objects.filter(isLettering).map(item), 'Nothing yet. Add a region to paint one.'),
-    group('symbol', 'Symbols', [add('+ Symbol', 'Choose a symbol to add', () => { S.sel = null; setMode('symbol'); })], allSymbols().map(item), 'Nothing yet.'));
+    group('symbol', 'Symbols', [add('+ Symbol', 'Choose a symbol to add', () => { S.sel = null; setMode('symbol'); })], allSymbols().map(item), 'Nothing yet.'),
+    group('damage', 'Battle damage', null, damageSummary() ? [el('div', { class: 'item', onclick: () => setMode('damage'), title: 'Scratches, dents and bullet hits' },
+      el('span', { class: 'ico', html: ICONS.damage }), el('span', { class: 'name' }, damageSummary()))] : [], 'No damage yet.'));
 }
 
 // ------------------------------------------------------------ silver arm
@@ -610,7 +723,8 @@ function refreshProps() {
   } else if (S.mode === 'symbol') {
     if (o && o.type === 'symbol') { title = o.name; body = symbolPanel(o); }
     else { title = 'Symbols'; body = symbolHome(); }
-  } else { title = 'Main object'; body = objectPanel(); }
+  } else if (S.mode === 'damage') { title = 'Battle damage'; body = damagePanel(); }
+  else { title = 'Main object'; body = objectPanel(); }
   $('props-title').textContent = title;
   $('props').replaceChildren(...body.flat().filter(Boolean));
   refreshFoot();
@@ -631,6 +745,16 @@ function refreshFoot() {
       o.generated && !o.stale && o.filled && !S.editor && button('Shuffle the words', () => { o.filled = newFill(); run(); }, 'wide', 'Picks other words from the preset'),
     ];
   } else if (S.mode === 'lettering' && S.objects.some(isLettering)) kids = [button('Generate all', () => generateAll(), 'wide', 'Lays out every region and text line again')];
+  else if (S.mode === 'damage' && hasDamage(S.damage)) {
+    const w = S.worn, c = w && w.counts;
+    const text = c ? DAMAGE_KINDS.filter((k) => S.damage[k] > 0).map((k) => `${c[k]} ${DAMAGE_NAMES[k][c[k] === 1 ? 1 : 2]}`).join(', ') + ` on ${round(w.area / 100, 1)} cm²` : 'Adding the damage…';
+    kids = [
+      el('p', { class: 'info' + (w && w.simplified ? ' warn' : '') }, text, w && w.simplified ? '. So many marks that they were made coarser.' : ''),
+      el('div', { class: 'btnrow' },
+        button('Shuffle the damage', () => { S.damage.seed++; rebuildDamage(); }, '', 'Scatter the same marks differently'),
+        button('Repair it', () => { for (const k of DAMAGE_KINDS) S.damage[k] = 0; rebuildDamage(); refreshAll(); }, '', 'Remove all damage')),
+    ];
+  }
   $('props-foot').replaceChildren(...kids.filter(Boolean));
 }
 
@@ -972,7 +1096,7 @@ function objectPanel() {
       button('Reset orientation', () => { root.quaternion.identity(); vp.recenter(S.model); refreshProps(); }, 'wide'),
       note('The model always stays centred on the plate, resting on the ground.')),
     section('Model',
-      el('p', { class: 'info' }, `${round(size.x, 1)} × ${round(size.y, 1)} × ${round(size.z, 1)} mm · ${S.model.T.toLocaleString()} triangles`)),
+      el('p', { class: 'info' }, `${round(size.x, 1)} × ${round(size.y, 1)} × ${round(size.z, 1)} mm · ${S.model.T.toLocaleString()} triangles` + (S.model.worn ? ` (${(S.model.worn.idx.length / 3).toLocaleString()} with the battle damage)` : ''))),
   ];
 }
 
@@ -1283,18 +1407,11 @@ window.addEventListener('keydown', (ev) => {
 // ------------------------------------------------------------ export / project
 
 function collectParts() {
-  const parts = [{ name: S.name, pos: S.model.pos, idx: S.model.idx }];
-  const v = new THREE.Vector3();
+  const parts = [{ name: S.name, ...S.model.displayPart() }];
   for (const o of S.objects) {
     if (isLettering(o) && o.geo) parts.push({ name: o.name, pos: o.geo.pos, idx: o.geo.idx });
     if (o.type === 'symbol') {
-      o.mesh.updateMatrix();
-      const src = o.local;
-      const pos = new Float32Array(src.length);
-      for (let i = 0; i < src.length; i += 3) {
-        v.set(src[i], src[i + 1], src[i + 2]).applyMatrix4(o.mesh.matrix);
-        pos[i] = v.x; pos[i + 1] = v.y; pos[i + 2] = v.z;
-      }
+      const pos = symbolPositions(o);
       let idx = o.base.idx;
       if (o.mesh.matrix.determinant() < 0) { // mirrored: flip winding
         idx = new Uint32Array(idx);
@@ -1352,7 +1469,7 @@ function saveProject() {
     });
     const json = {
       app: 'deathwatch-lettering-tool', version: 1, name: S.name, detail: S.detail, nextId: S.nextId,
-      quaternion: vp.root.quaternion.toArray(), objects, fonts,
+      quaternion: vp.root.quaternion.toArray(), objects, fonts, damage: S.damage,
     };
     files['project.json'] = u8.strToU8(JSON.stringify(json));
     download(write3MF(collectParts(), vp.root.matrix, S.name, files), `${S.name}_project.3mf`, 'model/3mf');
@@ -1378,6 +1495,8 @@ async function loadProject(project) {
     S.source = { pos, idx };
     S.name = json.name || 'model';
     S.detail = json.detail || round(S.model.diag / 120, 3);
+    S.damage = { ...damageDefaults(S.model.diag), ...(json.damage || {}) };
+    S.worn = null;
     const regions = typed(Uint16Array, files['tri_region.bin']);
     if (regions.length === S.model.T) S.model.triRegion.set(regions);
     vp.root.quaternion.fromArray(json.quaternion || [0, 0, 0, 1]);
@@ -1411,6 +1530,7 @@ async function loadProject(project) {
     leaveStart();
     refreshAll();
   });
+  await rebuildDamage(); // once the letters and symbols it keeps clear of are in place
 }
 
 // ------------------------------------------------------------ opening files
