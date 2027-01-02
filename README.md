@@ -37,7 +37,7 @@ All paths are relative, and every library and font is vendored in `src/vendor` a
 ## Using it
 
 - **Start**: drop an STL or 3MF onto the page, or pick the Tacticus shoulder pad or the flat plate. Dropping a new model (or a saved project) later asks before replacing the current scene.
-- **Layout**: the silver side lists the model, the lettering and the symbols, and its headings switch between the three modes. The options of whatever is selected are on the right. Drag the edge of either side to resize it.
+- **Layout**: the silver side lists the model, the lettering, the symbols and the battle damage, and its headings switch between the four modes. The options of whatever is selected are on the right. Drag the edge of either side to resize it.
 - **View**: left-drag orbits, right-drag pans, wheel zooms. While a paint tool is active, drag on empty space or hold Alt to orbit.
 - **Lettering**
   - *Region*: paint an area with the brush (round, square, triangle, single face), the bucket (fills a face up to its edges, also rounded ones) or the lasso. Shift erases. Press **Fill region** to fill it with litany words and **Shuffle the words** for a different set, or **Edit text** to type your own and set bold, italic or strike-through on the selected part.
@@ -49,6 +49,11 @@ All paths are relative, and every library and font is vendored in `src/vendor` a
   - Drag a symbol to slide it over the surface; it follows the curve and stays upright. Pull its gold corner to size and turn it. Blue middle lines show while you drag, and the symbol settles on them and on every 45° (hold Alt to stop that).
   - *Swap* changes the artwork and keeps the place, size and turn. *Centre*, *Straighten*, *Mirror* and *Duplicate* do what they say.
   - Size, turn and height can be typed in, and the *Move*, *Rotate* and *Scale* handles are still there for exact work. Turn off **Warp to the surface** for a rigid symbol, or bend it by hand.
+- **Battle damage**: scratches, dents and bullet hits carved into the model, as in [build-a-tiny-war-doggo](https://github.com/FireB1scuit/build-a-tiny-war-doggo).
+  - Set how many of each go on every cm², so a large model gets more marks than a small one, and their average size (a scratch's length, the others' width). Sizes start to the scale of the model. **Depth** sets how deep they go; a mark never goes deeper than 40% of the wall under it.
+  - **Keep clear of lettering and symbols** (on by default) keeps the marks a **Gap** away from them, and the damage follows when they move. Letters and symbols are not damaged themselves.
+  - Raising an amount adds marks and leaves the others where they are. **Shuffle the damage** scatters them anew, **Repair it** takes them all away.
+  - The damage is exported with the model and stored in saved projects as settings, so it can still be changed later.
 - **Model**: rotate the model with the wheels or exact angles, or use **Lay on face** to put a side on the ground. The model always stays centred.
 - **Export** (top right): a 3MF with the model, each lettering item and each symbol as separate parts of one object, or a single STL.
 - **Save project**: a `.3mf` that opens in Bambu Studio as an assembly and can be dropped back into this tool to keep working.
@@ -74,6 +79,7 @@ Rockwell cannot be shipped with the tool for licence reasons, so the default is 
 | `src/js/text.js`, `src/js/lettering.js` | Fonts, glyph meshes, line layout, letter solids |
 | `src/js/obstacles.js` | Works out where symbols are, so letters stay clear of them |
 | `src/js/symbols.js` | Symbol library and shapes, bending and surface warp |
+| `src/js/damage.js` | Battle damage: scatters scratches, dents and bullet hits, refines the mesh where they fall and carves them in |
 | `src/js/symboldrag.js` | Dragging, sizing and turning symbols on the model, middle lines, placing preview |
 | `src/assets/symbols.json` | The symbol library, made by `tools/symbols` |
 | `src/assets/tacticus-shoulder-pad.stl.gz` | The example model, a gzipped STL |

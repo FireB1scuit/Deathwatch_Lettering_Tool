@@ -1,8 +1,32 @@
 // The main model: an indexed working mesh with adjacency, a per-triangle
-// region id (the painted lettering regions) and a BVH for picking.
+// region id (the painted lettering regions) and a BVH for picking. It can
+// carry a battle-damaged copy ("worn"), which is shown and exported instead
+// while every tool keeps working on the clean mesh.
 import * as THREE from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import { buildTopology, soupFromIndexed } from './meshprep.js';
+
+// Triangle soup with white per-triangle colours and smooth shading, except
+// across sharp edges.
+export function surfaceGeometry(pos, idx, faceN, vertN) {
+  const T = idx.length / 3;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(soupFromIndexed(pos, idx), 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Uint8Array(T * 9).fill(255), 3, true));
+  const normals = new Float32Array(T * 9);
+  for (let t = 0; t < T; t++) {
+    const fx = faceN[t * 3], fy = faceN[t * 3 + 1], fz = faceN[t * 3 + 2];
+    for (let k = 0; k < 3; k++) {
+      const v = idx[t * 3 + k] * 3;
+      const smooth = vertN[v] * fx + vertN[v + 1] * fy + vertN[v + 2] * fz > 0.82;
+      normals[t * 9 + k * 3] = smooth ? vertN[v] : fx;
+      normals[t * 9 + k * 3 + 1] = smooth ? vertN[v + 1] : fy;
+      normals[t * 9 + k * 3 + 2] = smooth ? vertN[v + 2] : fz;
+    }
+  }
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  return geo;
+}
 
 export class MainModel {
   constructor(pos, idx, material) {
@@ -13,23 +37,8 @@ export class MainModel {
     Object.assign(this, buildTopology(pos, idx));
     this.triRegion = new Uint16Array(this.T);
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(soupFromIndexed(pos, idx), 3));
-    this.colors = new Uint8Array(this.T * 9).fill(255);
-    geo.setAttribute('color', new THREE.BufferAttribute(this.colors, 3, true));
-    // smooth shading, except across sharp edges
-    const normals = new Float32Array(this.T * 9);
-    for (let t = 0; t < this.T; t++) {
-      const fx = this.faceN[t * 3], fy = this.faceN[t * 3 + 1], fz = this.faceN[t * 3 + 2];
-      for (let k = 0; k < 3; k++) {
-        const v = idx[t * 3 + k] * 3;
-        const smooth = this.vertN[v] * fx + this.vertN[v + 1] * fy + this.vertN[v + 2] * fz > 0.82;
-        normals[t * 9 + k * 3] = smooth ? this.vertN[v] : fx;
-        normals[t * 9 + k * 3 + 1] = smooth ? this.vertN[v + 1] : fy;
-        normals[t * 9 + k * 3 + 2] = smooth ? this.vertN[v + 2] : fz;
-      }
-    }
-    geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    const geo = surfaceGeometry(pos, idx, this.faceN, this.vertN);
+    this.colors = geo.attributes.color.array;
     geo.computeBoundingBox();
     geo.computeBoundingSphere();
     this.bvh = new MeshBVH(geo, { indirect: true });
@@ -42,7 +51,52 @@ export class MainModel {
   }
 
   dispose() {
+    this.clearWorn();
     this.geometry.dispose();
+  }
+
+  // Shows (and exports) a damaged copy: { pos, idx, parent } with parent the
+  // clean triangle each worn triangle came from.
+  setWorn(worn) {
+    this.clearWorn();
+    const topo = buildTopology(worn.pos, worn.idx);
+    const geo = surfaceGeometry(worn.pos, worn.idx, topo.faceN, topo.vertN);
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, this.mesh.material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.raycast = () => {}; // picking stays on the clean mesh
+    this.worn = { pos: worn.pos, idx: worn.idx, parent: worn.parent, start: worn.start, kids: worn.kids, mesh };
+    this.mesh.parent?.add(mesh);
+    this.mesh.visible = false; // still picked: the raycaster ignores visibility
+    this.copyWornColours();
+  }
+
+  clearWorn() {
+    if (!this.worn) return;
+    this.worn.mesh.parent?.remove(this.worn.mesh);
+    this.worn.mesh.geometry.dispose();
+    this.worn = null;
+    this.mesh.visible = true;
+  }
+
+  // the mesh that is shown and exported
+  displayPart() {
+    return this.worn ? { pos: this.worn.pos, idx: this.worn.idx } : { pos: this.pos, idx: this.idx };
+  }
+
+  // tris: only the pieces of these clean triangles
+  copyWornColours(tris = null) {
+    if (!this.worn) return;
+    const { parent, start, kids, mesh } = this.worn, attr = mesh.geometry.attributes.color, c = attr.array, src = this.colors;
+    const copy = (t, p) => { for (let k = 0; k < 9; k++) c[t * 9 + k] = src[p * 9 + k]; };
+    if (tris && start) {
+      for (const p of tris) for (let i = start[p]; i < start[p + 1]; i++) copy(kids[i], p);
+    } else {
+      for (let t = 0; t < parent.length; t++) copy(t, parent[t]);
+    }
+    attr.needsUpdate = true;
   }
 
   normal(t, out = new THREE.Vector3()) {
@@ -200,5 +254,6 @@ export class MainModel {
       for (let t = 0; t < this.T; t++) paint(t);
     }
     attr.needsUpdate = true;
+    this.copyWornColours(tris);
   }
 }
